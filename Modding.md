@@ -496,17 +496,14 @@ Paths 的全局模组扫描）、`stages/*.json`、`data/settings.json`、
 * **判定名 `marvelous`（超完美）是引擎扩展，Psych 三个版本都没有**（0.6.3 / 0.7.3 / 1.0.4 源码里
   `marvelous` 零命中，`Rating.loadDefault()` 只有 sick/good/bad/shit）。模组按名字映射判定时，
   超完美命中不落任何一档（SonicTheFunkChinese 的 `sonic UI.lua` 就是 `rating == 'sick'/'good'/
-  `'bad'/'shit'`），表现为**准确率偏低 + 连击不涨**。1.0.4 兼容模式下引擎现在把**脚本读到的**
-  `note.rating` 还原成 1.0.4 会给出的名字（≤25ms 在 1.0.4 就是 `sick`），引擎自己的 HUD / 结算 /
-  计分 / hitsound / 在线仍用真实判定。**0.6.3 / 0.7.3 模式按你的要求没有改动**——同样的泄漏在
-  那两个模式下也存在，需要的话说一声我一并开。
-  这条映射是**独立设置项**：`option.judgementNameCompat`（`ClientPrefs.judgementNameCompat`，默认勾选），
-  在游戏设置的判定一栏里可以随时关掉；关掉后脚本直接读到 `marvelous`。
-  **开着的时候超完美也不会丢**：引擎内部判定、HUD、结算、计分、hitsound、在线全部照旧使用真实判定，
-  并且 `Note` 新增了 `ratingRaw` 字段（与 `rating` 同时写入、`recycle()` 时一起复位），
-  脚本可以 `getProperty('notes.members[i].ratingRaw')` 拿到原始判定名（如 `marvelous`），
-  也可以读 `PlayState` 的 `marvelouses` 计数。
-  注意：HScript 直接读字段，不走这条 Lua 反射通道，所以 HScript 脚本读 `rating` 时仍会看到 `marvelous`（`ratingRaw` 一样可读）。
+  'bad'/'shit'），表现为**准确率偏低 + 连击不涨**。三个版本在这一点上完全一样，所以对齐直接做在
+  兼容层里，**没有设置项、也没有版本分支**：模组读到的 `note.rating` 一律是 Psych 词汇表里的名字
+  （≤25ms 读作 `sick`），引擎自己的 HUD / 结算 / 计分 / hitsound / 在线 / 回放仍用真实判定。
+  **超完美不会丢**：`Note.ratingRaw`（与 `rating` 同时写入、`recycle()` 时一起复位）保留原始判定名，
+  脚本可以 `getProperty('notes.members[i].ratingRaw')` 拿到（如 `marvelous`），也可以读
+  `PlayState` 的 `marvelouses` 计数。
+  折叠发生在 `Note.rating` 字段本身（`CompatEngine.ratingNameForScripts`），所以 Lua 与 HScript
+  读到的是同一个名字，不会出现两条脚本通道行为不一致。
 
 ## 兼容模式差异清单 / Compat-mode difference ledger
 
@@ -543,10 +540,11 @@ Paths 的全局模组扫描）、`stages/*.json`、`data/settings.json`、
 | `deleteFile(path, ignoreModFolders, absolute)` | 旧实现（先查 modFolders） | 旧实现 | absolute 生效 |
 | `startVideo` 结束时清 inCutscene | 否 | 否 | 是 |
 | `getDataFromSave()` 存档里没有该字段 | 返回 null（原版） | 回退 `defaultValue` | 回退 `defaultValue` |
-| 脚本读到的判定名（`note.rating`） | 超完美仍读作 `marvelous` | 超完美仍读作 `marvelous` | `marvelous` → `sick`（设置项 `judgementNameCompat`，默认开） |
 
 ### 4) 跨版本修复 —— 旧行为本身是 bug
 
+* **模组读到的判定名**：`note.rating` 统一按 Psych 三个版本的词汇表给出（`marvelous` → `sick`），
+  引擎内部仍保留真实判定（`Note.ratingRaw`）。旧行为会让按名字映射判定的模组把超完美命中算丢。
 * **`close()` 作用对象**：以前会关掉"最后注册的脚本"（见上文 SonicTheFunkChinese 案例）。
   三种模式都受益；旧行为不可能被正常模组依赖。
 * **`getModSetting()` 的 modFolder**：以前取"最后注册实例"的模组，多全局模组并存时会读错。

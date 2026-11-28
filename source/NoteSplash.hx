@@ -21,9 +21,16 @@ typedef NoteSplashAnimDef = {
 	?indices:Array<Int>
 }
 
+/** 1.0.4 json 的逐通 RGB 覆写项 (null 通道 = 用 ClientPrefs 的箭头色)。 */
+typedef NoteSplashRGB = {
+	?r:Null<Int>,
+	?g:Null<Int>,
+	?b:Null<Int>
+}
+
 /**
  * 溅射图集配置 —— 0.7.3 txt 与 1.0.4 json 的公共子集
- * (allowRGB / allowPixel 已接入; 1.0.4 的 rgb 覆写表与 scale 仍未接入)。
+ * (allowRGB / allowPixel / scale / rgb 覆写表均已接入)。
  */
 typedef NoteSplashConfig = {
 	/** txt: 动画前缀, 如 "note splash"。 */
@@ -42,7 +49,11 @@ typedef NoteSplashConfig = {
 	 */
 	?allowRGB:Null<Bool>,
 	/** 1.0.4 json: 像素舞台是否按块取样 (false = 始终 1:1)。 */
-	?allowPixel:Null<Bool>
+	?allowPixel:Null<Bool>,
+	/** 1.0.4 json: 图集整体缩放 (未声明 = 1)。 */
+	?scale:Float,
+	/** 1.0.4 json: 三个方向通道的 RGB 覆写 (null 项 = 用默认箭头色)。 */
+	?rgb:Array<Null<NoteSplashRGB>>
 }
 
 /**
@@ -201,6 +212,17 @@ class NoteSplash extends FlxSprite
 			textureLoaded = loadAnims(texture);
 		}
 
+		// 1.0.4 json 的 scale / rgb 覆写表: 每次 spawn 从配置缓存里取,
+		// 池化实例复用同一个图集时也不会沿用上一个配置。
+		var splashConfig:NoteSplashConfig = (textureLoaded != null) ? precacheConfig(textureLoaded) : null;
+		var configScale:Float = 1;
+		var configRGB:Array<Null<NoteSplashRGB>> = null;
+		if (splashConfig != null)
+		{
+			if (splashConfig.scale != null && splashConfig.scale > 0) configScale = splashConfig.scale;
+			configRGB = splashConfig.rgb;
+		}
+
 		// 0.7.3/1.0.4: 白底溅射 (noteSplashes/*) 走 RGB 色板染色, 颜色与 Note 一致。
 		// 1.0.4 的图集配置可以显式声明 allowRGB —— false 表示图集自带颜色、不要染色
 		// (SonicTheFunkChinese 的 noteSplashes-sonic.json 就是这种), true 表示白底图集。
@@ -214,7 +236,7 @@ class NoteSplash extends FlxSprite
 		if (useRGBPath)
 		{
 			// allowRGB:false 时传 null -> mult=0, 图集原样输出 (与 1.0.4 一致)。
-			var palette:RGBPalette = (_allowRGB == false) ? null : buildTintPalette(nsData, noteObj, note);
+			var palette:RGBPalette = (_allowRGB == false) ? null : buildTintPalette(nsData, noteObj, note, configRGB);
 			rgbShader.copyValues(palette);
 			rgbShader.setPixelSize(pixelBlocks ? PlayState.daPixelZoom : 1);
 			shader = rgbShader.shader;
@@ -268,9 +290,11 @@ class NoteSplash extends FlxSprite
 		}
 
 		// 多k: 溅射尺寸按 splashScales 缩放 (位置已按 noteScale, 两者解耦)。
-		if (sizeScale != 1)
+		// 1.0.4 json 的 scale 再乘上去 (未声明 = 1, 完全不影响既有模组)。
+		var totalSizeScale:Float = sizeScale * configScale;
+		if (totalSizeScale != 1)
 		{
-			setGraphicSize(Std.int(frameWidth * sizeScale));
+			setGraphicSize(Std.int(frameWidth * totalSizeScale));
 		}
 
 		// 多k: 记录缩放, 逐帧把溅射中心对齐到 strum 中心。位置按 posScale
@@ -278,7 +302,7 @@ class NoteSplash extends FlxSprite
 		// (新旧材质的 trim 数值不同) 只随尺寸缩放, 两者不一致时溅射会
 		// 整体偏左/偏上, k 越大越明显。
 		_posScale = posScale;
-		_sizeScale = sizeScale;
+		_sizeScale = totalSizeScale;
 		applyManiaOffsetCompensation();
 	}
 
@@ -302,7 +326,7 @@ class NoteSplash extends FlxSprite
 	 * 色板 (上游 0.7.3 直接写 note.rgbShader, 会连带把 Note 本身的颜色一起改掉)。
 	 * @param data 当前 Note 的 noteSplashData (null = 没有 Note, 例如预载实例)
 	 */
-	function buildTintPalette(data:NoteSplashData, noteObj:Note, direction:Int):RGBPalette
+	function buildTintPalette(data:NoteSplashData, noteObj:Note, direction:Int, ?rgbTable:Array<Null<NoteSplashRGB>>):RGBPalette
 	{
 		if (data != null)
 		{
@@ -318,7 +342,9 @@ class NoteSplash extends FlxSprite
 		else
 			pal = Note.initializeGlobalRGBShader(Std.int(Math.abs(direction)));
 
-		if (data != null && pal != null && (data.r != -1 || data.g != -1 || data.b != -1))
+		var hasConfigRGB:Bool = (rgbTable != null && rgbTable.length > 0);
+		var hasDataOverride:Bool = (data != null && (data.r != -1 || data.g != -1 || data.b != -1));
+		if (pal != null && (hasConfigRGB || hasDataOverride))
 		{
 			var scratch:RGBPalette = _tintScratch;
 			if (scratch == null) scratch = _tintScratch = new RGBPalette();
@@ -326,9 +352,41 @@ class NoteSplash extends FlxSprite
 			scratch.g = pal.g;
 			scratch.b = pal.b;
 			scratch.mult = pal.mult;
-			if (data.r != -1) scratch.r = data.r;
-			if (data.g != -1) scratch.g = data.g;
-			if (data.b != -1) scratch.b = data.b;
+
+			// 1.0.4 config.rgb: 逐通道覆写; null 项 / 缺失通道 = 用箭头默认色。
+			if (hasConfigRGB)
+			{
+				var colorIndex:Int = Std.int(Math.abs(direction)) % 4;
+				var arrowColors:Array<FlxColor> = PlayState.isPixelStage ? ClientPrefs.data.arrowRGBPixel[colorIndex] : ClientPrefs.data.arrowRGB[colorIndex];
+				for (i in 0...rgbTable.length)
+				{
+					if (i > 2) break;
+					var fallback:FlxColor = (arrowColors != null && i < arrowColors.length) ? arrowColors[i] : FlxColor.WHITE;
+					var color:FlxColor = fallback;
+					var entry:Null<NoteSplashRGB> = rgbTable[i];
+					if (entry != null)
+					{
+						var r:Int = (entry.r != null && entry.r >= 0) ? entry.r : fallback.red;
+						var g:Int = (entry.g != null && entry.g >= 0) ? entry.g : fallback.green;
+						var b:Int = (entry.b != null && entry.b >= 0) ? entry.b : fallback.blue;
+						color = FlxColor.fromRGB(r, g, b);
+					}
+					switch(i)
+					{
+						case 0: scratch.r = color;
+						case 1: scratch.g = color;
+						case 2: scratch.b = color;
+					}
+				}
+			}
+
+			// note.noteSplashData 的 r/g/b 覆盖在上游里排在 config.rgb 之后。
+			if (hasDataOverride)
+			{
+				if (data.r != -1) scratch.r = data.r;
+				if (data.g != -1) scratch.g = data.g;
+				if (data.b != -1) scratch.b = data.b;
+			}
 			pal = scratch;
 		}
 		return pal;
@@ -558,6 +616,40 @@ class NoteSplash extends FlxSprite
 			{
 				var allowRGB:Null<Bool> = readBool(parsed, 'allowRGB');
 				var allowPixel:Null<Bool> = readBool(parsed, 'allowPixel');
+
+				// 1.0.4: 整体缩放 (非 1 时在 spawn 阶段叠到 sprite.scale 上)。
+				var scale:Null<Float> = null;
+				var scaleField:Dynamic = Reflect.field(parsed, 'scale');
+				if (scaleField != null)
+				{
+					var parsedScale:Float = Std.parseFloat(Std.string(scaleField));
+					if (!Math.isNaN(parsedScale) && parsedScale > 0) scale = parsedScale;
+				}
+
+				// 1.0.4: rgb 覆写表, 每项 = {r,g,b} 或 null (null = 用默认箭头色)。
+				var rgb:Array<Null<NoteSplashRGB>> = null;
+				var rgbField:Dynamic = Reflect.field(parsed, 'rgb');
+				if (rgbField != null && Std.isOfType(rgbField, Array))
+				{
+					rgb = [];
+					for (v in (cast rgbField : Array<Dynamic>))
+					{
+						if (v == null)
+						{
+							rgb.push(null);
+							continue;
+						}
+						var entry:NoteSplashRGB = {};
+						var rv:Dynamic = Reflect.field(v, 'r');
+						var gv:Dynamic = Reflect.field(v, 'g');
+						var bv:Dynamic = Reflect.field(v, 'b');
+						if (rv != null) { var rn:Float = Std.parseFloat(Std.string(rv)); if (!Math.isNaN(rn)) entry.r = Std.int(rn); }
+						if (gv != null) { var gn:Float = Std.parseFloat(Std.string(gv)); if (!Math.isNaN(gn)) entry.g = Std.int(gn); }
+						if (bv != null) { var bn:Float = Std.parseFloat(Std.string(bv)); if (!Math.isNaN(bn)) entry.b = Std.int(bn); }
+						rgb.push(entry);
+					}
+				}
+
 				var animsField:Dynamic = Reflect.field(parsed, 'animations');
 				if (animsField != null)
 				{
@@ -593,10 +685,10 @@ class NoteSplash extends FlxSprite
 						}
 						anims.set(field, def);
 					}
-					cfg = { anims: anims, allowRGB: allowRGB, allowPixel: allowPixel };
+					cfg = { anims: anims, allowRGB: allowRGB, allowPixel: allowPixel, scale: scale, rgb: rgb };
 				}
-				else if (allowRGB != null || allowPixel != null)
-					cfg = { allowRGB: allowRGB, allowPixel: allowPixel };
+				else if (allowRGB != null || allowPixel != null || scale != null || rgb != null)
+					cfg = { allowRGB: allowRGB, allowPixel: allowPixel, scale: scale, rgb: rgb };
 			}
 		}
 

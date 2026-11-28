@@ -10,6 +10,8 @@ import ClientPrefs;
  */
 class ModchartAnimateSprite extends PsychFlxAnimate
 {
+	/** addLuaSprite 用: 与 ModchartSprite 的字段对齐, 避免同一精灵被重复 add。 */
+	public var wasAdded:Bool = false;
 	public var animOffsets:Map<String, Array<Float>> = new Map<String, Array<Float>>();
 	public function new(?x:Float = 0, ?y:Float = 0)
 	{

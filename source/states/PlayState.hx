@@ -1566,6 +1566,8 @@ class PlayState extends MusicBeatState
 		ratingPopup.targetCameras = [camHUD];
 		ratingPopup.antialiasing = isPixelStage ? false : ClientPrefs.data.globalAntialiasing;
 		ratingPopup.isPixel = isPixelStage;
+		ratingPopup.uiPrefix = ratingUIPrefix();
+		ratingPopup.uiSuffix = ratingUISuffix();
 		ratingPopup.daPixelZoom = daPixelZoom;
 		if (CompatEngine.isModern())
 		{
@@ -2604,12 +2606,52 @@ class PlayState extends MusicBeatState
 		{
 			for (script in luaArray)
 			{
-				if(script.scriptName == luaFile) return;
+				if(script.scriptName == luaFile) {
+					doPush = false;
+					break;
+				}
 			}
-			luaArray.push(new FunkinLua(luaFile));
+			if(doPush) luaArray.push(new FunkinLua(luaFile));
 		}
 		#end
+
+		// 0.7.3+: 同名角色的 HScript 也加载 (characters/<name>.hx), 时机与 .lua 相同。
+		#if HSCRIPT_ALLOWED
+		startCharacterHScript(name);
+		#end
 	}
+
+	#if HSCRIPT_ALLOWED
+	function startCharacterHScript(name:String)
+	{
+		var hxFile:String = 'characters/' + name + '.hx';
+		var doPush:Bool = false;
+		#if MODS_ALLOWED
+		if(FileSystem.exists(Paths.modFolders(hxFile))) {
+			hxFile = Paths.modFolders(hxFile);
+			doPush = true;
+		} else {
+			hxFile = Paths.getPreloadPath(hxFile);
+			if(FileSystem.exists(hxFile)) doPush = true;
+		}
+		#elseif sys
+		hxFile = Paths.getPreloadPath(hxFile);
+		if(FileSystem.exists(hxFile)) doPush = true;
+		#end
+
+		if(!doPush) return;
+		for (script in hscriptArray)
+		{
+			// HScript.scriptName 只是文件名, 这里按完整路径去重 (同名的不同 mod 脚本算两份)。
+			if(script != null && script.__importedPaths != null && script.__importedPaths.contains(hxFile)) return;
+		}
+		try {
+			hscriptArray.push(new HScript(hxFile));
+		} catch (e:Dynamic) {
+			TraceManager.error('trace.playState.characterHscriptFailed', 'Failed to load character hscript {}: {}', [hxFile, e]);
+		}
+	}
+	#end
 
 	function startCharacterPos(char:Character, ?gfCheck:Bool = false) {
 		if(gfCheck && char.curCharacter.startsWith('gf')) { //IF DAD IS GIRLFRIEND, HE GOES TO HER POSITION
@@ -4107,16 +4149,27 @@ class PlayState extends MusicBeatState
 		// Load vocals
 		if (SONG.needsVoices) {
 			var songPath:String = Paths.formatToSongPath(PlayState.SONG.song);
+			// 0.7.3+/1.0.4: character json 的 vocals_file 覆盖 Voices-<postfix> 后缀;
+			// 空值回退 Player/Opponent。0.6.3 没有这个特性, 保持原后缀。
+			var playerVocalsPostfix:String = 'Player';
+			var opponentVocalsPostfix:String = 'Opponent';
+			if (CompatEngine.isModern())
+			{
+				if (boyfriend != null && boyfriend.vocalsFile != null && boyfriend.vocalsFile.length > 0)
+					playerVocalsPostfix = boyfriend.vocalsFile;
+				if (dad != null && dad.vocalsFile != null && dad.vocalsFile.length > 0)
+					opponentVocalsPostfix = dad.vocalsFile;
+			}
 			#if sys
 			vocals = new FlxSound().loadEmbedded(Paths.voices(PlayState.SONG.song));
-			vocalsPlayer = new FlxSound().loadEmbedded(Paths.playervoices(PlayState.SONG.song));
-			opponentVocals = new FlxSound().loadEmbedded(Paths.opponentvoices(PlayState.SONG.song));
+			vocalsPlayer = new FlxSound().loadEmbedded(Paths.playervoices(PlayState.SONG.song, true, playerVocalsPostfix));
+			opponentVocals = new FlxSound().loadEmbedded(Paths.opponentvoices(PlayState.SONG.song, true, opponentVocalsPostfix));
 			#else
-			var hasPlayerVoice:Bool = Assets.exists('songs:' + Paths.getPreloadPath('songs/$songPath/Voices-Player.' + Paths.SOUND_EXT), lime.utils.AssetType.SOUND);
-			var hasOpponentVoice:Bool = Assets.exists('songs:' + Paths.getPreloadPath('songs/$songPath/Voices-Opponent.' + Paths.SOUND_EXT), lime.utils.AssetType.SOUND);
+			var hasPlayerVoice:Bool = Assets.exists('songs:' + Paths.getPreloadPath('songs/$songPath/Voices-$playerVocalsPostfix.' + Paths.SOUND_EXT), lime.utils.AssetType.SOUND);
+			var hasOpponentVoice:Bool = Assets.exists('songs:' + Paths.getPreloadPath('songs/$songPath/Voices-$opponentVocalsPostfix.' + Paths.SOUND_EXT), lime.utils.AssetType.SOUND);
 			vocals = new FlxSound().loadEmbedded(Paths.voices(PlayState.SONG.song));
-			vocalsPlayer = hasPlayerVoice ? new FlxSound().loadEmbedded(Paths.playervoices(PlayState.SONG.song)) : vocals;
-			opponentVocals = hasOpponentVoice ? new FlxSound().loadEmbedded(Paths.opponentvoices(PlayState.SONG.song)) : vocals;
+			vocalsPlayer = hasPlayerVoice ? new FlxSound().loadEmbedded(Paths.playervoices(PlayState.SONG.song, true, playerVocalsPostfix)) : vocals;
+			opponentVocals = hasOpponentVoice ? new FlxSound().loadEmbedded(Paths.opponentvoices(PlayState.SONG.song, true, opponentVocalsPostfix)) : vocals;
 			#end
 		} else {
 			vocals = new FlxSound();
@@ -7181,27 +7234,50 @@ class PlayState extends MusicBeatState
 	public var uiGroup:FlxSpriteGroup;
 
 
+	/**
+	 * 0.7.3+: 判定弹出图集前缀 = "<stageUI>UI/", 仅 normal 为空。
+	 * 0.6.3  : 恒用 pixelUI/ (与原生一致)。
+	 */
+	public function ratingUIPrefix():String
+	{
+		if (CompatEngine.isModern())
+		{
+			if (stageUI != null && stageUI.length > 0 && stageUI != 'normal')
+				return stageUI + 'UI/';
+			return '';
+		}
+		return isPixelStage ? 'pixelUI/' : '';
+	}
+
+	/** 像素舞台才加 "-pixel" 后缀 (0.7.3/1.0.4 的 stageUI 语义)。 */
+	public function ratingUISuffix():String
+	{
+		if (CompatEngine.isModern())
+		{
+			if (stageUI == null || stageUI.length == 0 || stageUI == 'normal') return '';
+			// 上游按 isPixelStage 加后缀; 这里额外认 stageUI == 'pixel' ——
+			// 自定义舞台只声明了像素 UI 却没开 isPixelStage 时也能找到 -pixel 图。
+			return (isPixelStage || stageUI == 'pixel') ? '-pixel' : '';
+		}
+		return isPixelStage ? '-pixel' : '';
+	}
+
 	private function cachePopUpScore()
 	{
-		var pixelShitPart1:String = '';
-		var pixelShitPart2:String = '';
-		if (isPixelStage)
-		{
-			pixelShitPart1 = 'pixelUI/';
-			pixelShitPart2 = '-pixel';
-		}
+		var uiPrefix:String = ratingUIPrefix();
+		var uiSuffix:String = ratingUISuffix();
 
 		if (ClientPrefs.data.marvelousRatings)
-			Paths.image(pixelShitPart1 + "marvelous" + pixelShitPart2);
+			Paths.image(RatingPopup.resolveUIKey("marvelous", uiPrefix, uiSuffix));
 
-		Paths.image(pixelShitPart1 + "sick" + pixelShitPart2);
-		Paths.image(pixelShitPart1 + "good" + pixelShitPart2);
-		Paths.image(pixelShitPart1 + "bad" + pixelShitPart2);
-		Paths.image(pixelShitPart1 + "shit" + pixelShitPart2);
-		Paths.image(pixelShitPart1 + "combo" + pixelShitPart2);
+		Paths.image(RatingPopup.resolveUIKey("sick", uiPrefix, uiSuffix));
+		Paths.image(RatingPopup.resolveUIKey("good", uiPrefix, uiSuffix));
+		Paths.image(RatingPopup.resolveUIKey("bad", uiPrefix, uiSuffix));
+		Paths.image(RatingPopup.resolveUIKey("shit", uiPrefix, uiSuffix));
+		Paths.image(RatingPopup.resolveUIKey("combo", uiPrefix, uiSuffix));
 
 		for (i in 0...10) {
-			Paths.image(pixelShitPart1 + 'num' + i + pixelShitPart2);
+			Paths.image(RatingPopup.resolveUIKey('num' + i, uiPrefix, uiSuffix));
 		}
 	}
 
@@ -7276,10 +7352,11 @@ class PlayState extends MusicBeatState
 		totalNotesHit += daRating.ratingMod;
 		note.ratingMod = daRating.ratingMod;
 		if(!note.ratingDisabled) daRating.increase();
-		note.rating = daRating.name;
-		// 原始判定名(含 'marvelous'): 给需要超完美档的脚本读,
-		// 见 ClientPrefs.judgementNameCompat 与 Note.ratingRaw。
+		// 模组读到的判定名按三个 Psych 版本共有的词汇表给 (marvelous → sick):
+		// 它们的 Rating 表里没有 'marvelous', 按名字映射判定的模组会漏掉全部超完美命中。
+		// 引擎自己的 HUD / 结算 / 计分 / 在线 / 回放用 ratingRaw 里的真实判定名。
 		note.ratingRaw = daRating.name;
+		note.rating = CompatEngine.ratingNameForScripts(daRating.name);
 		score = daRating.score;
 		if(daRating.noteSplash && !note.noteSplashDisabled)
 		{
@@ -7303,7 +7380,7 @@ class PlayState extends MusicBeatState
 		if (!practiceMode && !cpuControlled)
 		{
 			online.GameClient.send("addScore", score);
-			online.GameClient.send("addHitJudge", note.rating);
+			online.GameClient.send("addHitJudge", note.ratingRaw);
 		}
 		#end
 		if(!note.ratingDisabled) {
@@ -8927,7 +9004,15 @@ class PlayState extends MusicBeatState
 
             if(char != null)
             {
-                char.playAnim(animToPlay, true);
+                var canPlayHold:Bool = true;
+                if(note.isSustainNote && CompatEngine.is104())
+                {
+                    var holdAnim:String = animToPlay + '-hold';
+                    if(char.hasAnimation(holdAnim)) animToPlay = holdAnim;
+                    var curAnim:String = char.getAnimationName();
+                    if(curAnim == holdAnim || curAnim == holdAnim + '-loop') canPlayHold = false;
+                }
+                if(canPlayHold) char.playAnim(animToPlay, true);
                 char.holdTimer = 0;
                     }
             }
@@ -10441,7 +10526,16 @@ if (CompatEngine.isModern() && hasActiveScripts()) {
 						if(gf != null)
 						{
 							if (scriptAllocOpt) cachedSing = getSingAnimCached(note, 2);
-							gf.playAnim(cachedSing != null ? cachedSing : (animToPlay + note.animSuffix), true);
+							var gfSing:String = cachedSing != null ? cachedSing : (animToPlay + note.animSuffix);
+							var gfCanPlay:Bool = true;
+							if(note.isSustainNote && CompatEngine.is104())
+							{
+								var gfHold:String = gfSing + '-hold';
+								if(gf.hasAnimation(gfHold)) gfSing = gfHold;
+								var gfCur:String = gf.getAnimationName();
+								if(gfCur == gfHold || gfCur == gfHold + '-loop') gfCanPlay = false;
+							}
+							if(gfCanPlay) gf.playAnim(gfSing, true);
 							gf.holdTimer = 0;
 						}
 					}
@@ -10449,7 +10543,16 @@ if (CompatEngine.isModern() && hasActiveScripts()) {
 						{
 							var playChar:Character = playOpponent ? dad : boyfriend;
 							if (scriptAllocOpt) cachedSing = getSingAnimCached(note, playOpponent ? 0 : 1);
-							playChar.playAnim(cachedSing != null ? cachedSing : (animToPlay + note.animSuffix), true);
+							var playSing:String = cachedSing != null ? cachedSing : (animToPlay + note.animSuffix);
+							var playCanPlay:Bool = true;
+							if(note.isSustainNote && CompatEngine.is104())
+							{
+								var playHold:String = playSing + '-hold';
+								if(playChar.hasAnimation(playHold)) playSing = playHold;
+								var playCur:String = playChar.getAnimationName();
+								if(playCur == playHold || playCur == playHold + '-loop') playCanPlay = false;
+							}
+							if(playCanPlay) playChar.playAnim(playSing, true);
 							playChar.holdTimer = 0;
 						}
 

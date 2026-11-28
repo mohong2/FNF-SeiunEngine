@@ -25,6 +25,7 @@ import backend.gfx.GfxAtlasRepack;
 import backend.gfx.GfxPalette;
 import openfl.display.BitmapData;
 import haxe.Json;
+import backend.CompatEngine;
 
 import flash.media.Sound;
 
@@ -407,8 +408,20 @@ class Paths
 		currentLevel = name.toLowerCase();
 	}
 
-	public static function getPath(file:String, ?type:AssetType = TEXT, ?library:Null<String> = null)
+	/**
+	 * @param modsAllowed 1.0.4: 先查模组目录 (默认 true); 0.6.3/0.7.3 默认 false。
+	 *                    本引擎保留 false 作默认值以维持原生语义, 便利封装在 is104() 时传 true。
+	 */
+	public static function getPath(file:String, ?type:AssetType = TEXT, ?library:Null<String> = null, ?modsAllowed:Bool = false)
 	{
+		#if MODS_ALLOWED
+		if (modsAllowed)
+		{
+			var modded:String = modFolders(file);
+			if (FileSystem.exists(modded)) return modded;
+		}
+		#end
+
 		if (library != null)
 			return getLibraryPath(file, library);
 
@@ -457,30 +470,30 @@ class Paths
 
 	inline static public function txt(key:String, ?library:String)
 	{
-		return getPath('data/$key.txt', TEXT, library);
+		return getPath('data/$key.txt', TEXT, library, CompatEngine.is104());
 	}
 
 	inline static public function xml(key:String, ?library:String)
 	{
-		return getPath('data/$key.xml', TEXT, library);
+		return getPath('data/$key.xml', TEXT, library, CompatEngine.is104());
 	}
 
 	inline static public function json(key:String, ?library:String)
 	{
-		return getPath('data/$key.json', TEXT, library);
+		return getPath('data/$key.json', TEXT, library, CompatEngine.is104());
 	}
 
 	inline static public function shaderFragment(key:String, ?library:String)
 	{
-		return getPath('shaders/$key.frag', TEXT, library);
+		return getPath('shaders/$key.frag', TEXT, library, CompatEngine.is104());
 	}
 	inline static public function shaderVertex(key:String, ?library:String)
 	{
-		return getPath('shaders/$key.vert', TEXT, library);
+		return getPath('shaders/$key.vert', TEXT, library, CompatEngine.is104());
 	}
 	inline static public function lua(key:String, ?library:String)
 	{
-		return getPath('$key.lua', TEXT, library);
+		return getPath('$key.lua', TEXT, library, CompatEngine.is104());
 	}
 
 	static public function video(key:String)
@@ -541,22 +554,35 @@ class Paths
 		return file;
 	}
 
-	inline static public function voices(song:String, ?streaming:Bool = true):Any
+	/**
+	 * 歌曲人声。第二个参数兼容两种写法:
+	 *   - 0.7.3/1.0.4 风格: voices(song, 'Player') / voices(song, postfix, streaming)
+	 *   - 本引擎既有写法: voices(song, false)  (第二参是 streaming)
+	 */
+	inline static public function voices(song:String, ?streamingOrPostfix:Dynamic = true, ?postfix:String = null):Any
 	{
+		var streaming:Bool = true;
+		var suffix:String = postfix;
+		if (Std.isOfType(streamingOrPostfix, String)) suffix = cast streamingOrPostfix;
+		else if (Std.isOfType(streamingOrPostfix, Bool)) streaming = cast streamingOrPostfix;
+
 		var songKey:String = '${formatToSongPath(song)}/Voices';
+		if (suffix != null && suffix.length > 0) songKey += '-' + suffix;
 		var voices = returnSound('songs', songKey, null, streaming);
 		return voices;
 	}
 
-		inline static public function opponentvoices(song:String, ?streaming:Bool = true):Any
+		inline static public function opponentvoices(song:String, ?streaming:Bool = true, ?postfix:String = null):Any
 	{
-		var songKey:String = '${formatToSongPath(song)}/Voices-Opponent';
+		var suffix:String = (postfix != null && postfix.length > 0) ? postfix : 'Opponent';
+		var songKey:String = '${formatToSongPath(song)}/Voices-' + suffix;
 		var voices = returnSound('songs', songKey, null, streaming);
 		return voices;
 	}
-		inline static public function playervoices(song:String, ?streaming:Bool = true):Any
+		inline static public function playervoices(song:String, ?streaming:Bool = true, ?postfix:String = null):Any
 	{
-		var songKey:String = '${formatToSongPath(song)}/Voices-Player';
+		var suffix:String = (postfix != null && postfix.length > 0) ? postfix : 'Player';
+		var songKey:String = '${formatToSongPath(song)}/Voices-' + suffix;
 		var voices = returnSound('songs', songKey, null, streaming);
 		return voices;
 	}
@@ -1006,6 +1032,12 @@ class Paths
 	static function getAtlasJson(key:String, ?library:String):String
 	{
 		#if MODS_ALLOWED
+		// 0.7.3+: aseprite/texture-packer JSON 的标准位置是 images/<key>.json。
+		// 先查它, 再保留本引擎既有的 data/<key>.json 兜底 (超集, 不影响老模组)。
+		var modImageJson:String = modsImagesJson(key);
+		if (FileSystem.exists(modImageJson))
+			return File.getContent(modImageJson);
+
 		var modJson:String = modsJson(key);
 		if (FileSystem.exists(modJson))
 			return File.getContent(modJson);
@@ -1335,8 +1367,16 @@ class Paths
 	#end
 
 	inline static public function formatToSongPath(path:String) {
+		// 1.0.4 把空白统一折叠为 '-' 并 trim; 0.6.3/0.7.3 只把普通空格换成 '-'.
+		if (CompatEngine.is104())
+		{
+			var invalidChars104 = ~/[~&;:<>#\s]/g;
+			var hideChars104 = ~/[.,'"%?!]/g;
+			return hideChars104.replace(invalidChars104.replace(path, '-'), '').trim().toLowerCase();
+		}
+
 		var invalidChars = ~/[~&\\;:<>#]/;
-		var hideChars = ~/[.,'"%?]/;
+		var hideChars = ~/[.,'"%?!]/;
 
 		var path = invalidChars.split(path.replace(' ', '-')).join("-");
 		return hideChars.split(path).join("").toLowerCase();
@@ -1448,6 +1488,10 @@ class Paths
 
 	inline static public function modsJson(key:String) {
 		return modFolders('data/' + key + '.json');
+	}
+
+	inline static public function modsImagesJson(key:String) {
+		return modFolders('images/' + key + '.json');
 	}
 
 	inline static public function modsVideo(key:String) {

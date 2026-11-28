@@ -5,6 +5,7 @@ import flixel.FlxG;
 import flixel.FlxCamera;
 import flixel.graphics.FlxGraphic;
 import flixel.group.FlxSpriteGroup;
+import openfl.utils.AssetType;
 
 /**
 *正在使用FlxTween.tween卡爆你
@@ -104,6 +105,12 @@ class RatingPopup
 	var _fades:Array<PopupFade> = [];
 	/** Retired fade records, reused LIFO. */
 	var _fadePool:Array<PopupFade> = [];
+
+	/** 0.7.3+: 判定图集前缀/后缀 (stageUI -> "<stageUI>UI/", 像素舞台再带 "-pixel")。 */
+	public var uiPrefix:String = '';
+	public var uiSuffix:String = '';
+	var _uiPrefixCached:String = null;
+	var _uiSuffixCached:String = null;
 
 	/** Cached image-key strings per pixel mode (see _ratingKey/_numKey/_comboWordKey). */
 	var _ratingKeysN:Map<String, String> = new Map();
@@ -284,6 +291,35 @@ class RatingPopup
 	}
 
 	/**
+	 * 0.7.3/1.0.4 的判定图路径: "<stageUI>UI/" + name (+ "-pixel")。
+	 * 资源缺失时回退到内置 pixelUI (只对非 pixelUI 前缀做, 避免无谓的磁盘探测)。
+	 */
+	public static function resolveUIKey(name:String, prefix:String, suffix:String):String
+	{
+		var p:String = (prefix != null) ? prefix : '';
+		var s:String = (suffix != null) ? suffix : '';
+		var key:String = p + name + s;
+		if (p.length == 0 || p == 'pixelUI/') return key;
+
+		if (Paths.fileExists('images/' + key + '.png', AssetType.IMAGE)) return key;
+		var fallback:String = 'pixelUI/' + name + '-pixel';
+		if (Paths.fileExists('images/' + fallback + '.png', AssetType.IMAGE)) return fallback;
+		return key;
+	}
+
+	/** UI 前缀/后缀变了就丢掉按旧路径缓存的名字 (换舞台时不会拿错图)。 */
+	inline function _syncUICache():Void
+	{
+		if (_uiPrefixCached == uiPrefix && _uiSuffixCached == uiSuffix) return;
+		_uiPrefixCached = uiPrefix;
+		_uiSuffixCached = uiSuffix;
+		_ratingKeysN.clear();
+		_ratingKeysP.clear();
+		_numKeys = null;
+		_comboKey = null;
+	}
+
+	/**
 	 * Cached image-key strings. show() used to concatenate px+ratingKey+sx / px+'num'+d+sx /
 	 * px+'combo'+sx for every sprite of every popup — several short-lived strings per hit, per
 	 * frame under Turbo. The whole set is tiny (a few rating keys x 2 pixel modes + 10 digits +
@@ -295,7 +331,7 @@ class RatingPopup
 		var k:String = m.get(ratingKey);
 		if (k == null)
 		{
-			k = (isPixel ? 'pixelUI/' : '') + ratingKey + (isPixel ? '-pixel' : '');
+			k = resolveUIKey(ratingKey, uiPrefix, uiSuffix);
 			m.set(ratingKey, k);
 		}
 		return k;
@@ -303,13 +339,11 @@ class RatingPopup
 
 	inline function _numKey(d:Int):String
 	{
-		if (_numKeys == null || _numKeysPixel != isPixel)
+		if (_numKeys == null)
 		{
-			var px:String = isPixel ? 'pixelUI/' : '';
-			var sx:String = isPixel ? '-pixel' : '';
 			_numKeys = [];
 			for (i in 0...10)
-				_numKeys.push(px + 'num' + i + sx);
+				_numKeys.push(resolveUIKey('num' + i, uiPrefix, uiSuffix));
 			_numKeysPixel = isPixel;
 		}
 		return _numKeys[d];
@@ -317,9 +351,9 @@ class RatingPopup
 
 	inline function _comboWordKey():String
 	{
-		if (_comboKey == null || _comboKeyPixel != isPixel)
+		if (_comboKey == null)
 		{
-			_comboKey = (isPixel ? 'pixelUI/' : '') + 'combo' + (isPixel ? '-pixel' : '');
+			_comboKey = resolveUIKey('combo', uiPrefix, uiSuffix);
 			_comboKeyPixel = isPixel;
 		}
 		return _comboKey;
@@ -347,6 +381,7 @@ class RatingPopup
 		hideHud:Bool, showRating:Bool, showCombo:Bool, showComboNum:Bool,
 		comboOffset:Array<Int>, crochet:Float, comboStacking:Bool):Void
 	{
+		_syncUICache();
 		if (!comboStacking) clearAll();
 
 		var pr:Float   = rate;

@@ -625,6 +625,8 @@ class PlayOnline {
 			popup.targetCameras = [ps.camHUD];
 			popup.antialiasing = PlayState.isPixelStage ? false : ClientPrefs.data.globalAntialiasing;
 			popup.isPixel = PlayState.isPixelStage;
+			popup.uiPrefix = ps.ratingUIPrefix();
+			popup.uiSuffix = ps.ratingUISuffix();
 			popup.daPixelZoom = PlayState.daPixelZoom;
 
 			// Every popup needs its own FlxSpriteGroup: RatingPopup.clearAll() clears `container.members`,

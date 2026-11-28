@@ -34,6 +34,8 @@ typedef CharacterFile = {
 	var flip_x:Bool;
 	var no_antialiasing:Bool;
 	var healthbar_colors:Array<Int>;
+	/** 0.7.3+: 覆盖角色人声轨后缀 (Voices-<vocals_file>); null/空 = 默认 Player/Opponent。 */
+	@:optional var vocals_file:String;
 }
 
 typedef AnimArray = {
@@ -65,6 +67,8 @@ class Character extends FlxSprite
 	public var skipDance:Bool = false;
 
 	public var healthIcon:String = 'face';
+	/** 0.7.3+: character json 的 vocals_file; 空串 = 用 Player/Opponent 默认后缀。 */
+	public var vocalsFile:String = '';
 	public var animationsArray:Array<AnimArray> = [];
 
 	public var positionArray:Array<Float> = [0, 0];
@@ -296,6 +300,7 @@ class Character extends FlxSprite
 				cameraPosition = json.camera_position;
 
 				healthIcon = json.healthicon;
+				vocalsFile = json.vocals_file != null ? json.vocals_file : '';
 				singDuration = json.sing_duration;
 				flipX = !!json.flip_x;
 				if(json.no_antialiasing) {

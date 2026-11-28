@@ -468,12 +468,14 @@ class Note extends FlxSprite implements NoteSplashOwner {
 
     public var hitHealth:Float = 0.023;
     public var missHealth:Float = 0.0475;
-    public var rating:String = 'unknown';
     /**
-     * 原始判定名(引擎内部真实判定, 例如 'marvelous')。
-     * `rating` 会按 ClientPrefs.judgementNameCompat 的 1.0.4 口径改写后给脚本读,
-     * 这个字段永远是引擎当时判出来的名字, 模组需要超完美档时读它。
+     * 模组读到的判定名: 已折叠成 Psych 三个版本 (0.6.3 / 0.7.3 / 1.0.4) 共有的词汇表 ——
+     * 它们的 Rating 表里都没有 'marvelous', 最高档就是 'sick', 所以本引擎的超完美档
+     * 在这里也读作 'sick' (见 CompatEngine.ratingNameForScripts)。
+     * 引擎自己的 HUD / 结算 / 计分 / 在线 / 回放不受影响, 用的是 ratingRaw。
      */
+    public var rating:String = 'unknown';
+    /** 引擎内部真实判定名(含 'marvelous'); 模组需要超完美档时读这个。 */
     public var ratingRaw:String = 'unknown';
     public var ratingMod:Float = 0;
     public var ratingDisabled:Bool = false;

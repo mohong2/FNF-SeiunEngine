@@ -1553,13 +1553,8 @@ class FunkinLua {
 			var split:Array<String> = variable.split('.');
 
 			var result:Dynamic = null;
-			if(split.length > 1) {
-				var target:Dynamic = getPropertyLoop(split, true, true, allowMaps);
-				var lastProp:String = split[split.length-1];
-				result = getVarInArray(target, lastProp, allowMaps);
-				// 判定名按 1.0.4 的口径给脚本(见 ratingForScripts 的说明)。
-				result = ratingForScripts(target, lastProp, result);
-			}
+			if(split.length > 1)
+				result = getVarInArray(getPropertyLoop(split, true, true, allowMaps), split[split.length-1], allowMaps);
 			else
 				result = getVarInArray(getTargetInstance(), variable, allowMaps);
 
@@ -2147,7 +2142,9 @@ class FunkinLua {
 					}
 
 					var stateVars = getStateVars();
-					var originalTag:String = 'tween_' + formatVariable(tag);
+					// 0.7.3 回调收原始 tag; 1.0.4 收 'tween_'+规范化 tag。
+					// (0.6.3 没有 startTween, 走 raw 分支无影响。)
+					var originalTag:String = CompatEngine.is104() ? 'tween_' + formatVariable(tag) : tag;
 					var myTween:FlxTween = FlxTween.tween(penisExam, values, duration, {
 						type: type,
 						ease: ease,
@@ -3100,9 +3097,26 @@ class FunkinLua {
 			return false;
 		});
 		Lua_helper.add_callback(lua, "addOffset", function(obj:String, anim:String, x:Float, y:Float) {
-			if(PlayState.instance.modchartSprites.exists(obj)) {
-				PlayState.instance.modchartSprites.get(obj).animOffsets.set(anim, [x, y]);
+			var sprites = getStateModchartSprites();
+			if(sprites != null && sprites.exists(obj)) {
+				sprites.get(obj).animOffsets.set(anim, [x, y]);
 				return true;
+			}
+
+			// 0.7.3/1.0.4: FlxAnimate 精灵也带 animOffsets (存在 variables 里)。
+			var vars = getStateVars();
+			if(vars != null && vars.exists(obj)) {
+				var luaObj:Dynamic = vars.get(obj);
+				if(Std.isOfType(luaObj, ModchartSprite)) {
+					(cast luaObj:ModchartSprite).animOffsets.set(anim, [x, y]);
+					return true;
+				}
+				#if flxanimate
+				if(Std.isOfType(luaObj, ModchartAnimateSprite)) {
+					(cast luaObj:ModchartAnimateSprite).animOffsets.set(anim, [x, y]);
+					return true;
+				}
+				#end
 			}
 
 			var char:Character = Reflect.getProperty(getInstance(), obj);
@@ -3125,13 +3139,37 @@ class FunkinLua {
 			}
 		});
 		Lua_helper.add_callback(lua, "addLuaSprite", function(tag:String, front:Bool = false) {
+			// 0.7.3: modchartSprites 或 variables; 1.0.4: variables (其中就有 FlxAnimate 精灵)。
+			// SE 的 makeFlxAnimateSprite 把精灵存在 stateVars, 所以专用 map 找不到时必须回退。
+			var shit:FlxSprite = null;
 			var sprites = getStateModchartSprites();
-			if(sprites == null || !sprites.exists(tag)) return;
-			var shit:ModchartSprite = sprites.get(tag);
+			if(sprites != null && sprites.exists(tag))
+				shit = sprites.get(tag);
+			else
+			{
+				var vars = getStateVars();
+				if(vars != null && vars.exists(tag))
+				{
+					var maybeSprite:Dynamic = vars.get(tag);
+					if(Std.isOfType(maybeSprite, FlxSprite)) shit = cast maybeSprite;
+				}
+			}
+			if(shit == null) return;
+
+			var wasAdded:Bool = false;
+			if(Std.isOfType(shit, ModchartSprite))
+				wasAdded = (cast shit:ModchartSprite).wasAdded;
+			#if flxanimate
+			else if(Std.isOfType(shit, ModchartAnimateSprite))
+				wasAdded = (cast shit:ModchartAnimateSprite).wasAdded;
+			#end
+			else
+				wasAdded = getTargetInstance().members.indexOf(shit) >= 0;
+
 			// Same reason as setSpriteShader: an added sprite with no frame at all is never drawn
 			// (and flixel's own safety net, checkEmptyFrame()'s flixel logo, is not in this build).
 			ensureSpriteFrame(shit);
-			if(!shit.wasAdded) {
+			if(!wasAdded) {
 				if(front) {
 					getTargetInstance().add(shit);
 				} else {
@@ -3150,7 +3188,12 @@ class FunkinLua {
 						getTargetInstance().add(shit);
 					}
 				}
-				shit.wasAdded = true;
+				if(Std.isOfType(shit, ModchartSprite))
+					(cast shit:ModchartSprite).wasAdded = true;
+				#if flxanimate
+				else if(Std.isOfType(shit, ModchartAnimateSprite))
+					(cast shit:ModchartAnimateSprite).wasAdded = true;
+				#end
 			}
 		});
 		Lua_helper.add_callback(lua, "setGraphicSize", function(obj:String, x:Float, y:Float = 0, updateHitbox:Bool = true) {
@@ -3218,37 +3261,67 @@ class FunkinLua {
 		});
 
 		Lua_helper.add_callback(lua, "removeLuaSprite", function(tag:String, destroy:Bool = true, ?group:String = null) {
-			if(!PlayState.instance.modchartSprites.exists(tag)) {
-				return;
+			// 与 addLuaSprite 对称: 0.7.3/1.0.4 的 variables 里也可能是 FlxAnimate 精灵。
+			var sprites = getStateModchartSprites();
+			var pee:FlxSprite = null;
+			var fromVars:Bool = false;
+			if(sprites != null && sprites.exists(tag)) {
+				pee = sprites.get(tag);
+			} else {
+				var vars = getStateVars();
+				if(vars != null && vars.exists(tag)) {
+					var maybeSprite:Dynamic = vars.get(tag);
+					if(Std.isOfType(maybeSprite, FlxSprite)) {
+						pee = cast maybeSprite;
+						fromVars = true;
+					}
+				}
 			}
+			if(pee == null) return;
 
-			var pee:ModchartSprite = PlayState.instance.modchartSprites.get(tag);
 			if(destroy) {
 				pee.kill();
 			}
 
-			if(pee.wasAdded) {
-				getInstance().remove(pee, true);
-				pee.wasAdded = false;
+			var wasAdded:Bool = false;
+			if(Std.isOfType(pee, ModchartSprite))
+				wasAdded = (cast pee:ModchartSprite).wasAdded;
+			#if flxanimate
+			else if(Std.isOfType(pee, ModchartAnimateSprite))
+				wasAdded = (cast pee:ModchartAnimateSprite).wasAdded;
+			#end
+			else
+				wasAdded = getTargetInstance().members.indexOf(pee) >= 0;
+
+			if(wasAdded) {
+				getTargetInstance().remove(pee, true);
+				if(Std.isOfType(pee, ModchartSprite))
+					(cast pee:ModchartSprite).wasAdded = false;
+				#if flxanimate
+				else if(Std.isOfType(pee, ModchartAnimateSprite))
+					(cast pee:ModchartAnimateSprite).wasAdded = false;
+				#end
 			}
 
 			if(destroy) {
 				pee.destroy();
-				PlayState.instance.modchartSprites.remove(tag);
-				PlayState.instance.wiggleMap.remove(tag);
+				if(!fromVars && sprites != null) sprites.remove(tag);
+				if(fromVars) {
+					var vars2 = getStateVars();
+					if(vars2 != null) vars2.remove(tag);
+				}
+				if(PlayState.instance != null) PlayState.instance.wiggleMap.remove(tag);
 			}
 		});
 
 		Lua_helper.add_callback(lua, "luaSpriteExists", function(tag:String) {
-			var sprites = getStateModchartSprites();
-			return sprites != null && sprites.exists(tag);
+			return luaSpriteExists(tag);
 		});
 		// 容错别名: 少数模组写成 doesLuaSpriteExist(...)。0.6.3/0.7.3/1.0.4 都没有这个名字,
 		// 所以只在引擎这边补一个别名 —— 少传/写错名字的脚本以前会一直报
 		// "attempt to call global 'doesLuaSpriteExist' (a nil value)" 并让整段逻辑失效。
 		Lua_helper.add_callback(lua, "doesLuaSpriteExist", function(tag:String) {
-			var sprites = getStateModchartSprites();
-			return sprites != null && sprites.exists(tag);
+			return luaSpriteExists(tag);
 		});
 		Lua_helper.add_callback(lua, "doesLuaTextExist", function(tag:String) {
 			var texts = getStateModchartTexts();
@@ -4663,6 +4736,8 @@ class FunkinLua {
 
 public static function getModSetting(saveTag:String, ?modName:String = null):Dynamic {
 	#if MODS_ALLOWED
+    if(FlxG.save.data.modSettings == null)
+        FlxG.save.data.modSettings = new Map<String, Map<String, Dynamic>>();
     var settings:Map<String, Dynamic> = FlxG.save.data.modSettings.get(modName);
     var path:String = Paths.mods('$modName/data/settings.json');
     
@@ -4677,7 +4752,10 @@ public static function getModSetting(saveTag:String, ?modName:String = null):Dyn
                 for(item in parsedJson) {
                     if(item.save == saveTag) {
                         if(item.type == 'keybind' || item.type == 'key') {
+                            // 0.7.3/1.0.4: 默认值不是空表, 而是 {keyboard, gamepad}。
                             settings.set(item.save, {
+                                keyboard: (item.keyboard != null ? item.keyboard : 'NONE'),
+                                gamepad: (item.gamepad != null ? item.gamepad : 'NONE')
                             });
                         } else {
                             settings.set(item.save, item.value);
@@ -4685,7 +4763,8 @@ public static function getModSetting(saveTag:String, ?modName:String = null):Dyn
                         break; 
                     }
                 }
-                FlxG.save.data.modSettings.set(settings, modName);
+                // Map 是 modName -> (saveTag -> value), 不是反过来。
+                FlxG.save.data.modSettings.set(modName, settings);
                 FlxG.save.flush(); 
             } catch(e:Dynamic) {
                 TraceManager.error('trace.lua.modSettingsLoadFailed', 'Failed to load mod settings: {}', [e.message]);
@@ -4974,6 +5053,27 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 		if (Std.isOfType(state, MusicBeatSubstate)) return cast(state, MusicBeatSubstate).modchartSprites;
 		return null;
 	}
+
+	/** 变量表里的值是不是脚本精灵 (ModchartSprite / 0.7.3+ 的 FlxAnimate 精灵)。 */
+	static function isLuaSpriteObject(obj:Dynamic):Bool {
+		if (obj == null) return false;
+		if (Std.isOfType(obj, ModchartSprite)) return true;
+		#if flxanimate
+		if (Std.isOfType(obj, ModchartAnimateSprite)) return true;
+		#end
+		return false;
+	}
+
+	/**
+	 * 0.7.3/1.0.4 的 luaSpriteExists 语义: modchartSprites 或 variables 里存在且确实是
+	 * 脚本精灵 (1.0.4 明确只认 ModchartSprite / ModchartAnimateSprite)。
+	 */
+	static function luaSpriteExists(tag:String):Bool {
+		var sprites = getStateModchartSprites();
+		if (sprites != null && sprites.exists(tag)) return true;
+		var vars = getStateVars();
+		return vars != null && vars.exists(tag) && isLuaSpriteObject(vars.get(tag));
+	}
 	static function getStateModchartTexts():Map<String, ModchartText> {
 		var state = FlxG.state;
 		if (PlayState.instance != null) return PlayState.instance.modchartTexts;
@@ -5189,37 +5289,8 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 		return false;
 	}
 
-	/**
-	 * 1.0.4 兼容: Psych 的 0.6.3 / 0.7.3 / 1.0.4 三个版本都**没有** 'marvelous' 这一档判定 ——
-	 * 参考源码里 `marvelous` 零命中, `Rating.loadDefault()` 只给 sick/good/bad/shit, 最好的判定
-	 * 就是 'sick'。而本引擎默认打开了 marvelouse 窗口 (ClientPrefs.marvelousRatings = true),
-	 * 于是 ≤25ms 的命中会得到 'marvelous'。
-	 *
-	 * 模组按名字映射判定时(实测 SonicTheFunkChinese/scripts/sonic UI.lua:
-	 * `if rating == 'sick' / 'good' / 'bad' / 'shit'`)超完美命中不落任何一档:
-	 * `numnoteshit` 照样 +1 但没有对应的计数, 准确率被拉低, 而连击计数只在 ratingAnim() 里
-	 * 自增 —— 所以连击也不涨。两个数一起不对, 根因就是这一个名字。
-	 *
-	 * 这里只把**脚本读到的**判定名还原成 1.0.4 会给出的那个(≤25ms 在 1.0.4 就是 sick),
-	 * 由设置项 `judgementNameCompat`(默认开)控制, 只在 1.0.4 兼容模式下生效;
-	 * 引擎自己的 HUD / 结算 / hitsound / 在线仍然用真实判定, 超完美不丢。
-	 * 想在开着的时候拿到原始判定名, 读 `Note.ratingRaw`(或 PlayState 的 `marvelouses`)。
-	 */
-	public static function ratingForScripts(target:Dynamic, variable:String, value:Dynamic):Dynamic
-	{
-		if (value == null || !CompatEngine.is104()) return value;
-		if (!ClientPrefs.data.judgementNameCompat) return value;
-		if (variable != 'rating') return value;
-		if (Std.string(value) != 'marvelous') return value;
-		if (target == null || !Std.isOfType(target, Note)) return value;
-		return 'sick';
-	}
-
 	function getGroupStuff(leArray:Dynamic, variable:String):Dynamic {
-		return Int64Util.toScript(ratingForScripts(leArray, variable, getGroupStuffRaw(leArray, variable)));
-	}
-
-	function getGroupStuffRaw(leArray:Dynamic, variable:String) {
+		var value:Dynamic;
 		var killMe:Array<String> = variable.split('.');
 		if(killMe.length > 1) {
 			var coverMeInPiss:Dynamic = Reflect.getProperty(leArray, killMe[0]);
@@ -5228,17 +5299,20 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 			}
 			switch(Type.typeof(coverMeInPiss)){
 				case ValueType.TClass(haxe.ds.StringMap) | ValueType.TClass(haxe.ds.ObjectMap) | ValueType.TClass(haxe.ds.IntMap) | ValueType.TClass(haxe.ds.EnumValueMap):
-					return coverMeInPiss.get(killMe[killMe.length-1]);
+					value = coverMeInPiss.get(killMe[killMe.length-1]);
 				default:
-					return Reflect.getProperty(coverMeInPiss, killMe[killMe.length-1]);
+					value = Reflect.getProperty(coverMeInPiss, killMe[killMe.length-1]);
+			};
+		} else {
+			switch(Type.typeof(leArray)){
+				case ValueType.TClass(haxe.ds.StringMap) | ValueType.TClass(haxe.ds.ObjectMap) | ValueType.TClass(haxe.ds.IntMap) | ValueType.TClass(haxe.ds.EnumValueMap):
+					value = leArray.get(variable);
+				default:
+					value = Reflect.getProperty(leArray, variable);
 			};
 		}
-		switch(Type.typeof(leArray)){
-			case ValueType.TClass(haxe.ds.StringMap) | ValueType.TClass(haxe.ds.ObjectMap) | ValueType.TClass(haxe.ds.IntMap) | ValueType.TClass(haxe.ds.EnumValueMap):
-				return leArray.get(variable);
-			default:
-				return Reflect.getProperty(leArray, variable);
-		};
+		// Int64 计数 (sicks/goods/...) 给 Lua 前转成脚本能直接算术的类型。
+		return Int64Util.toScript(value);
 	}
 
 	function loadFrames(spr:FlxSprite, image:String, spriteType:String)
@@ -5317,6 +5391,19 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 			tweens.get(tag).cancel();
 			tweens.get(tag).destroy();
 			tweens.remove(tag);
+		}
+
+		// 0.7.3+: startTween 把 tween 存在 stateVars (见 startTween), 不在
+		// modchartTweens 里。只取消真正的 FlxTween —— 变量表里同名的可能是精灵。
+		var vars = getStateVars();
+		if(vars != null && vars.exists(tag)) {
+			var obj:Dynamic = vars.get(tag);
+			if(Std.isOfType(obj, FlxTween)) {
+				var tween:FlxTween = cast obj;
+				tween.cancel();
+				tween.destroy();
+				vars.remove(tag);
+			}
 		}
 	}
 
@@ -5899,6 +5986,12 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 
 	public static function getObjectDirectly(objectName:String, ?checkForTextsToo:Bool = true):Dynamic
 	{
+		// 0.7.3/1.0.4: 'game' / 'this' / 'instance' 是 PlayState 本身的首段关键字,
+		// 必须在所有查找之前处理 (upstream LuaUtils.getObjectDirectly)。
+		// 0.6.3 脚本没有 'game.x' 写法, 无条件启用无副作用。
+		if (objectName == 'game' || objectName == 'this' || objectName == 'instance')
+			return PlayState.instance;
+
 		// 1.0.4 的顺序: 先查 state 的共享变量表, 再查 modchart sprite / text。
 		// 变量表里不止有精灵 —— 带 tag 的音效 (sound_xxx)、Map、数字都在这儿, 而
 		// getLuaObject() 的返回类型是 FlxSprite, 先走它就会把 FlxSound 当成精灵返回。
@@ -5944,6 +6037,11 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 	public static function ensureSpriteFrame(sprite:FlxSprite):Void
 	{
 		if(sprite == null || sprite.graphic != null) return;
+		#if flxanimate
+		// FlxAnimate 精灵没有传统的 frames/graphic: 给它们塞 1x1 白图会顶掉图集,
+		// 而且 PsychFlxAnimate.draw() 在没有 atlas 时本来就直接 return。
+		if(Std.isOfType(sprite, ModchartAnimateSprite)) return;
+		#end
 		sprite.makeGraphic(1, 1, FlxColor.WHITE);
 	}
 
