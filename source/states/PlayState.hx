@@ -347,6 +347,14 @@ class PlayState extends MusicBeatState
 	var _oppStaticSet:Bool = false;
 	/** Notes currently culled off-screen (trace diagnostics). */
 	var _culledCount:Int = 0;
+
+	/**
+	 * Off-screen note cull (see updateDaNote). A note farther than _cullDist* from its strum line cannot be
+	 * drawn, so its per-frame update/draw/sort work is pure waste. The cull never hides anything visible,
+	 * so it no longer waits for perfMode: only online rooms (which ask for the stock per-note path) and the
+	 * -D no_note_cull escape hatch turn it off.
+	 */
+	var noteCullActive:Bool = true;
 	/** Hurt notes accumulated in this frame's data-level settlement (cleared after finishBulkFrame consumes them). */
 	var bulkHurtCount:Int = 0;
 	/** Compact list of living notes: appended on materialisation, swap-removed on recycle; the frame iterates only this. */
@@ -1104,6 +1112,15 @@ class PlayState extends MusicBeatState
 			// without materialising the full visible window at 70k notes/s.
 			if (noteLimit > 4096) noteLimit = 4096;
 		}
+		// The cull is exact, so it is on everywhere except where the stock per-note path is required:
+		// online rooms silence every runtime note optimisation (see the block above), and -D no_note_cull
+		// keeps a build that behaves like the pre-cull engine.
+		#if no_note_cull
+		noteCullActive = false;
+		#else
+		noteCullActive = !_onlineNoteOptsOff;
+		#end
+
 		cpuControlled = ClientPrefs.getGameplaySetting('botplay', false) || ChartLoadProbe.botplay;
         playOpponent = ClientPrefs.getGameplaySetting('playOpponent', false);
         reverseNoteHit = ClientPrefs.getGameplaySetting('reverseNoteHit', false);
@@ -6095,13 +6112,12 @@ class PlayState extends MusicBeatState
 
 			if(startedCountdown)
 			{
-				// With perfMode off there is no off-screen culling and no per-frame trig cache;
-				// both are optimizations that are skipped to keep the pre-optimization per-note real-time computation.
-				if (ClientPrefs.data.perfMode)
-				{
+				// The cull distances follow the screen geometry whenever the cull runs; the per-lane trig
+				// cache stays a perfMode optimization (it is skipped to keep the stock per-note computation).
+				if (noteCullActive)
 					refreshNoteCullRanges(elapsed);
+				if (ClientPrefs.data.perfMode)
 					refreshLaneTrigCaches();
-				}
 				_frameAliveTally = 0;
 
 				// Reuse the strumsHit array to avoid a per-frame allocation (a main source of frame garbage on dense charts)
@@ -9340,8 +9356,8 @@ if (CompatEngine.isModern() && hasActiveScripts()) {
 		// per-frame trig/clip/draw (visible=false lets group.draw skip them).
 		// Only applies to notes whose position is fully engine-derived (copyX && copyY); notes past the kill
 		// window are never kept resident -- they must run the normal miss/kill path.
-		// With perfMode off there is no culling at all, keeping the pre-optimization behaviour where every alive note updates/draws.
-		if (ClientPrefs.data.perfMode)
+		// The cull only hides notes that cannot be drawn, so it no longer waits for perfMode (see noteCullActive).
+		if (noteCullActive)
 		{
 			if (daNote.copyX && daNote.copyY && !daNote.inEditor)
 			{
@@ -9364,7 +9380,8 @@ if (CompatEngine.isModern() && hasActiveScripts()) {
 				}
 			}
 		}
-		// Restore residency here when perfMode is switched back off or an existing culled flag must be cleared.
+		// Restore residency here: a note that scrolled back into range, or one whose cull was turned off
+		// (online / -D no_note_cull), must be live again before anything else looks at it.
 		if (daNote.culled)
 		{
 			daNote.culled = false;
