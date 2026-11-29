@@ -213,6 +213,17 @@ class FunkinLua {
 		#if MODS_ALLOWED
 		if(myFolder[0] + '/' == Paths.mods() && (Paths.currentModDirectory == myFolder[1] || Paths.getGlobalMods().contains(myFolder[1]))) //is inside mods folder
 			this.modFolder = myFolder[1];
+		// Absolute script paths (the normal case, and the only one that also works for mods
+		// loaded from an extra mod root): recover the mod *key* from the root-relative path.
+		// keyForPath returns e.g. "Foo [2]" when two roots both have a "Foo", so a script
+		// always carries the identity of the copy it was loaded from.
+		var folderKey:String = backend.ModRoots.keyForPath(this.scriptName);
+		if (folderKey.length > 0 && !backend.ModRoots.isMarker(folderKey))
+		{
+			if (Paths.currentModDirectory == folderKey || Paths.getGlobalMods().contains(folderKey)
+				|| Paths.getModDirectories().contains(folderKey))
+				this.modFolder = folderKey;
+		}
 		#end
 
 		// Lua shit

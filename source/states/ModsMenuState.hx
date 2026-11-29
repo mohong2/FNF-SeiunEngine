@@ -28,6 +28,7 @@ import tjson.TJSON;
 import FlxTextMenuItem;
 import mohong.TraceManager;
 import backend.ModConfig;
+import substates.ModRootsSubState;
 
 using StringTools;
 
@@ -42,7 +43,7 @@ class ModsMenuState extends MusicBeatState
 
 	var bgList:FlxSprite;
 	var buttonReload:MenuButton;
-	var buttonModFolder:MenuButton;
+	var buttonRoots:MenuButton;
 	var buttonToggleAll:MenuButton;
 	var buttons:Array<MenuButton> = [];
 	var settingsButton:MenuButton;
@@ -149,12 +150,12 @@ class ModsMenuState extends MusicBeatState
 
 		var buttonX = bgList.x;
 		var buttonWidth = Std.int(bgList.width);
-		var buttonHeight = 80;
+		var buttonHeight = 62;
 
-		buttonReload = new MenuButton(buttonX, bgList.y + bgList.height + 20, buttonWidth, buttonHeight, "RELOAD", reload);
+		buttonReload = new MenuButton(buttonX, bgList.y + bgList.height + 14, buttonWidth, buttonHeight, "RELOAD", null, function() reload());
 		add(buttonReload);
 		
-		buttonToggleAll = new MenuButton(buttonX, buttonReload.y + buttonReload.bg.height + 20, buttonWidth, buttonHeight, "ENABLE ALL" , function() {
+		buttonToggleAll = new MenuButton(buttonX, buttonReload.y + buttonReload.bg.height + 8, buttonWidth, buttonHeight, "ENABLE ALL" , function() {
 			Language.load();
 			var allEnabled = true;
 			for (mod in modsList) {
@@ -190,6 +191,15 @@ class ModsMenuState extends MusicBeatState
 			buttonToggleAll.bg.color = allEnabled ? FlxColor.GREEN : 0xFFFF6666;
 		};
 		add(buttonToggleAll);
+
+		// Always available: a player with zero mods needs this to point the engine at a
+		// folder (for example another install's mods/ directory) before anything else.
+		buttonRoots = new MenuButton(buttonX, buttonToggleAll.y + buttonToggleAll.bg.height + 8, buttonWidth, buttonHeight,
+			Language.get("Mod.modFolders", "MOD FOLDERS"), null, function() {
+				persistentUpdate = false;
+				openSubState(new ModRootsSubState());
+			});
+		add(buttonRoots);
 
 		if(modsList.length < 1)
 		{
@@ -361,6 +371,22 @@ class ModsMenuState extends MusicBeatState
 		loadingTip.setFormat(Paths.languageFont(), 13, 0xFFFFCC00, CENTER);
 		loadingTip.scrollFactor.set();
 		add(loadingTip);
+
+		#if sys
+		// Dev probe: SEIUN_UI_PROBE=roots opens the mod-folder manager immediately, so its
+		// layout can be checked without clicking through the menu.
+		try
+		{
+			var rootsProbe:String = Sys.getEnv('SEIUN_UI_PROBE');
+			if (rootsProbe == 'roots' || rootsProbe == 'roots_browse')
+			{
+				var rootsSub:ModRootsSubState = new ModRootsSubState();
+				rootsSub.startInBrowse = (rootsProbe == 'roots_browse');
+				openSubState(rootsSub);
+			}
+		}
+		catch (e:Dynamic) {}
+		#end
 	}
 	
 	var nextAttempt:Float = 1;
@@ -795,12 +821,26 @@ function moveModToPosition(position:Int)
 	FlxG.sound.play(Paths.sound('scrollMenu'), 0.6);
 }
 
-	function reload()
+	override function closeSubState()
+	{
+		super.closeSubState();
+		if (ModRootsSubState.dirty)
+		{
+			// The manager already rewrote modsList.txt for removed roots; re-reading the
+			// submitter's in-memory list would put the removed rows back.
+			ModRootsSubState.dirty = false;
+			reload(true);
+			return;
+		}
+		persistentUpdate = true;
+	}
+
+	function reload(?skipSave:Bool = false)
 	{
 		#if HSCRIPT_ALLOWED
 		callOnHscript('onReload', []);
 		#end
-		saveTxt();
+		if (!skipSave) saveTxt();
 		FlxG.autoPause = ClientPrefs.data.autoPause;
 		FlxTransitionableState.skipNextTransIn = true;
 		FlxTransitionableState.skipNextTransOut = true;
@@ -855,7 +895,9 @@ class ModItem extends FlxSpriteGroup
 		super();
 
 		this.folder = folder;
-		this.name = folder;
+		// Duplicated folders from another mod root carry a " [2]" suffix; show the real
+		// name (plus its root) instead of the internal key.
+		this.name = backend.ModRoots.displayName(folder);
 
 		// ── Load metadata via ModConfig (pack.json) ──
 		var cfg:ModConfig = ModConfig.load(folder);
@@ -932,6 +974,11 @@ class ModItem extends FlxSpriteGroup
 		icon.scale.set(0.5, 0.5);
 		icon.updateHitbox();
 		
+		// Two copies of a folder (one per mod root) usually ship the same pack.json name;
+		// append the root so the carousel never shows two identical entries.
+		if (backend.ModRoots.realFolder(folder) != folder)
+			this.name += '  (' + backend.ModRoots.rootLabel(backend.ModRoots.rootForFolder(folder)) + ')';
+
 		text.text = this.name;
 		selectBg.scale.set(width + 5, height + 5);
 		selectBg.updateHitbox();

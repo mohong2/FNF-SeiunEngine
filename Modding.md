@@ -645,3 +645,70 @@ This is the fast way to answer "did the mod's script even load?" without guessin
 it received `onCreate` / `onCreatePost`, and `[error]` gives the raw Lua error with its callback.
 
 
+
+
+
+
+# 多模组文件夹 / Extra mod folders（多根目录）
+
+引擎永远先加载游戏目录下的 `mods/`；在此之外，还可以把**任意多个文件夹**作为额外的模组根目录。
+用途：把另一个整合包里的模组直接共享给当前这份引擎，而不必复制文件。
+
+## 玩家怎么用 / How to use it
+
+1. 主菜单 → `模组 / MODS`，左下角点击 `MOD FOLDERS`（鼠标、触屏、键盘都能操作）。
+2. `ADD FOLDER` / `[ENTER]` 选择目录：桌面用系统文件夹选择框，安卓用内置目录浏览器
+   （系统选择框在安卓上无法返回可写的路径）。选中**安装目录**（含 `mods/`）或 **mods
+   目录本身**都可以，选中安装目录时会自动使用其中的 `mods/`。
+3. 点按/[↑↓] 选择条目；`X` 按钮或 `[DEL / BACKSPACE]` 移除额外目录（本机 `mods/` 不可移除）；
+   `CLOSE` 或 `[ESC]` 返回。改动会立刻重建模组列表。
+
+保存位置：独立的 FlxSave（`mod_roots`），Windows 上是
+`%APPDATA%\mo_hong\SeiunEngine\ninjamuffin99\mod_roots.sol`。
+它**不属于** `funkin.sol` / ClientPrefs，所以重置设置或删除主存档不会丢掉这份目录列表；
+同一台机器上的所有 SeiunEngine 副本共用这一份列表（"单独的 FlxSave、共享"）。
+
+所有根目录的模组会**合并成同一个列表**，因此主菜单的 Mod Select、模组菜单、Freeplay 的
+`TAB` 过滤、Story 周目、脚本、模组选项的行为与模组放在本机 `mods/` 时完全一致：
+
+* 优先级：本机 `mods/` → 玩家添加的目录（按添加顺序）→ 当前选中模组 / `runsGlobally` 模组优先于根目录本身。
+* **同名模组文件夹会作为两个独立模组并存。** 第一个保留原名（`Foo`），后面的副本使用
+  `Foo [2]`、`Foo [3]` 这样的内部键，界面显示为 `Foo (来源目录)`。它们的启用状态、
+  `modsList.txt` 行、脚本和资源解析互不影响，脚本里的 `Paths` 调用只会命中自己所在的那一份。
+* 启用/禁用仍写在游戏根目录的 `modsList.txt`，格式不变（`文件夹|1`）。移除一个根目录时，
+  只清理"属于该目录、且别的根目录里已经不存在"的行。
+* 根目录里直接放 `weeks/ images/ data/ songs/ ...`（也就是不套模组文件夹的"根目录模组"）同样有效：
+  这些歌曲在 Freeplay 的模组过滤里显示为 `Root assets: <目录名>`，资源从该根目录解析。
+
+安卓 / Android：
+
+* 读取外部目录必须授予存储权限（Android 11+ 是「所有文件访问」）。没有权限时 `MOD FOLDERS`
+  会显示 `GRANT ACCESS` 并拒绝添加——没有权限这个功能本来也用不了。
+* 授权后 `ADD FOLDER` 会打开内置目录浏览器：点击进入子目录，`USE THIS FOLDER` 选中当前目录，
+  `UP` / 返回键回到上一级。起点是内部存储或 SD 卡根目录。
+
+限制 / Limits：
+
+* 额外根目录只被当作"模组容器 + 根级资源"使用；它自己的 `modsList.txt`、`activeMod.txt`、
+  存档等不会被读取（存档始终是当前这份引擎的）。
+* 内部键 `Foo [2]` 只是引擎内部的身份标识，磁盘上的文件夹仍叫 `Foo`；升级/降级引擎时
+  `modsList.txt` 中的这类行可以保留。
+
+## Freeplay 进入速度 / Freeplay entry speed
+
+同一套改动顺带修掉了"模组越多、进 Freeplay 越慢"的三个根因（实测环境：61 个模组目录、220 首歌）：
+
+* **只创建看得见的歌曲行。** 以前会为列表里的每一首歌创建 `Alphabet`（每个字母一个 sprite）
+  和 `HealthIcon`（逐张解码图标 PNG）；现在只保留屏幕窗口内的约 17 行，滚动时回收复用，
+  换模组过滤也一样。进入 Freeplay 的行构建从 ~1050 ms 降到 ~40 ms。
+* **周目 JSON 解析缓存。** `cache/weeks_cache.json` 按"文件大小 + 修改时间"缓存解析结果，
+  每周目文件没有变化时只做一次 `stat`；同时把"每个预载周目 × 每个模组目录"的
+  `FileSystem.exists` 探测改为每个 `weeks/` 目录只列一次。`reloadWeekFiles` 从 ~100 ms 降到 ~30 ms。
+* **只读分数不再写存档。** `Highscore.getScore/getRating` 以前对没打过的歌会写入 0 分，
+  而写入会序列化整份分数表并 `Flush` 存档文件——Freeplay 每次移动光标都会触发一次。
+  现在读取是纯查询；连续翻页 606 次从 ~4.7 s 降到 ~1.0 s。
+
+合计：进入 Freeplay 的创建耗时从 ~1.2 s 降到 ~0.11 s；再挂一个根目录（113 个模组目录、293 首）
+时约 0.13 s。开发用探针：`SEIUN_FREEPLAY_PROBE=1`（可选 `SEIUN_FREEPLAY_PROBE_STRESS=1`、
+`SEIUN_MOD_ROOTS="D:\a\mods;E:\b\mods"`）会直接进 Freeplay 并把各阶段耗时写到
+`freeplay_probe_result.txt`。

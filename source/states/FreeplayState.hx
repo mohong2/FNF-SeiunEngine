@@ -56,6 +56,10 @@ class FreeplayState extends SeiunMenuState
 	public var wasVisible:Map<FlxSprite, Bool> = new Map(); 
 	public var playbackRate:Float = 1.0;
 	public var selector:FlxText;
+	/** The ">" marker that follows the highlighted song row. */
+	var selCursor:Alphabet;
+	/** Free-running clock for the cursor's bob (stops when the state is paused). */
+	var uiTime:Float = 0;
 	public static var curSelected:Int = 0;
 	public static var vocals:FlxSound = null;
 	public var currentsongname:String = "";
@@ -72,7 +76,23 @@ class FreeplayState extends SeiunMenuState
 	public var intendedRating:Float = 0;
 	
 	public var grpSongs:FlxTypedGroup<Alphabet>;
-	public var iconArray:Array<HealthIcon> = [];
+
+	/**
+	 * Sparse visual-index -> row bindings. Only the rows that can be on screen exist
+	 * (2*ROW_WINDOW+1 at most); they are bound when an index scrolls into the window and
+	 * recycled when it leaves. Building one Alphabet + one HealthIcon per song was the
+	 * reason entering Freeplay took seconds with many mods: every icon decodes a PNG and
+	 * every Alphabet builds one sprite per letter.
+	 */
+	var rowAt:Array<Alphabet> = [];
+	var iconAt:Array<HealthIcon> = [];
+	var rowPool:Array<Alphabet> = [];
+	var iconPool:Array<HealthIcon> = [];
+
+	/** Dev probe accumulators (see FreeplayProbe); free in a normal build. */
+	public var probeAlphabetMs:Float = 0;
+	public var probeIconMs:Float = 0;
+	public var probeIconChanges:Int = 0;
 
 	/**
 	 * Row the selection look was last applied to (-1 = a freshly built list needs a
@@ -125,12 +145,20 @@ class FreeplayState extends SeiunMenuState
 
 	override function create()
 	{
+		FreeplayProbe.begin();
 		Paths.clearStoredMemory();
 		Paths.clearUnusedMemory();
+		FreeplayProbe.mark('clearMemory');
 		instance = this;
 		persistentUpdate = true;
 		PlayState.isStoryMode = false;
 		WeekData.reloadWeekFiles(false);
+		FreeplayProbe.mark('reloadWeekFiles');
+		FreeplayProbe.value('weeks', WeekData.weeksList.length);
+		#if (sys && MODS_ALLOWED)
+		FreeplayProbe.value('weekCacheHits', WeekData.weekCacheHits);
+		FreeplayProbe.value('weekCacheMisses', WeekData.weekCacheMisses);
+		#end
 		FlxG.mouse.visible = true;
 		#if cpp
 		// Updating Discord Rich Presence
@@ -170,9 +198,77 @@ class FreeplayState extends SeiunMenuState
 		// must point Paths.currentModDirectory there so PlayState can resolve
 		// the mod's audio/images when the user enters a song.
 		Paths.currentModDirectory = MainMenuState.selectedModFolder;
+		FreeplayProbe.mark('collectSongs');
+		FreeplayProbe.value('songs', songs.length);
+		var probeSongFolder:String = '';
+		var probeSongName:String = '';
+		for (s in songs)
+		{
+			if (s.songName == 'ProbeDupSong')
+			{
+				probeSongName = s.songName;
+				probeSongFolder = s.folder;
+			}
+		}
+		if (probeSongName.length > 0)
+			FreeplayProbe.value('probeDupSongFolder', probeSongFolder);
+		#if MODS_ALLOWED
+		// The diagnostics below touch the filesystem (folder scan + one exists() per song
+		// folder). Only do that when the probe is active: a normal run should not pay for
+		// dev instrumentation on every Freeplay entry.
+		if (FreeplayProbe.enabled)
+		{
+		FreeplayProbe.value('modRoots', backend.ModRoots.rootCount());
+		FreeplayProbe.value('modRootPaths', backend.ModRoots.allRoots().join(';'));
+		var modKeys:Array<String> = backend.ModRoots.getFolders();
+		FreeplayProbe.value('modKeys', modKeys.length);
+		var dupKeys:Int = 0;
+		var dupSample:String = '';
+		for (k in modKeys)
+		{
+			if (k.indexOf(' [') > 0)
+			{
+				dupKeys++;
+				if (dupSample.length == 0) dupSample = k;
+			}
+		}
+		FreeplayProbe.value('dupModKeys', dupKeys);
+		if (dupSample.length > 0) FreeplayProbe.value('dupModSample', dupSample);
+		var extraFolders:Map<String, Bool> = new Map();
+		for (song in songs)
+		{
+			var f:String = song.folder;
+			if (f != null && f.length > 0 && backend.ModRoots.rootForFolder(f) > 0)
+				extraFolders.set(f, true);
+		}
+		var extraCount:Int = 0;
+		for (key in extraFolders.keys()) extraCount++;
+		FreeplayProbe.value('extraRootFolders', extraCount);
+		var modSongs:Int = 0;
+		var folderSet:Map<String, Bool> = new Map();
+		for (song in songs)
+		{
+			var f:String = song.folder;
+			if (f != null && f.length > 0) { modSongs++; folderSet.set(f, true); }
+		}
+		var folderCount:Int = 0;
+		for (key in folderSet.keys()) folderCount++;
+		FreeplayProbe.value('modSongs', modSongs);
+		FreeplayProbe.value('songFolders', folderCount);
+		#if sys
+		var badFolders:Int = 0;
+		for (key in folderSet.keys())
+		{
+			if (!sys.FileSystem.exists(backend.ModRoots.pathForFolder(key))) badFolders++;
+		}
+		FreeplayProbe.value('badFolders', badFolders);
+		#end
+		}
+		#end
 
 		// === Build mod folder list and restore last selected mod ===
 		buildModList();
+		FreeplayProbe.mark('buildModList');
 		FlxG.keys.preventDefaultKeys.remove(TAB);
 
 		// Apply the restored filter: for ALL_FILTER keep the MainMenu mod,
@@ -201,6 +297,13 @@ class FreeplayState extends SeiunMenuState
 
 		grpSongs = new FlxTypedGroup<Alphabet>();
 		add(grpSongs);
+
+		// The ">" cursor that sits left of the selected song. (The vanilla field was
+		// declared but never created in 0.6.3, so it silently disappeared; this brings
+		// it back and keeps it glued to the highlighted row.)
+		selCursor = new Alphabet(0, 0, '>', true);
+		selCursor.visible = false;
+		add(selCursor);
 
 		previewGroup = new FlxTypedGroup<FlxSprite>();
 
@@ -233,9 +336,13 @@ class FreeplayState extends SeiunMenuState
 
 		// === Create mod filter header bar ===
 		createModFilterUI();
+		FreeplayProbe.mark('filterUI');
 
 		// === Only create song items for the currently selected mod folder ===
 		rebuildFilteredSongs();
+		FreeplayProbe.mark('buildRows');
+		FreeplayProbe.value('rows', boundRowCount());
+		FreeplayProbe.value('filteredSongs', filteredSongIndices.length);
 		WeekData.setDirectoryFromWeek();
 
 		// Sync the asset directory with Freeplay's own mod filter.
@@ -371,6 +478,9 @@ class FreeplayState extends SeiunMenuState
 		setOnLuas('state', this);
 		callOnLuas('onCreatePost', []);
 		#end
+		FreeplayProbe.runUiProbe();
+		FreeplayProbe.runStress(this);
+		FreeplayProbe.finish();
 	}
 
 
@@ -548,18 +658,37 @@ class FreeplayState extends SeiunMenuState
 		FlxG.sound.play(Paths.sound('scrollMenu'), 0.4);
 	}
 
+	// ───────────────────────────── Row virtualization ─────────────────────────────
+
+	/** Row bound to a visual index, or null when that index is outside the window. */
+	public function getRow(visualIndex:Int):Alphabet
+	{
+		if (visualIndex < 0 || visualIndex >= rowAt.length) return null;
+		return rowAt[visualIndex];
+	}
+
+	/** Health icon bound to a visual index, or null when outside the window. */
+	public function getRowIcon(visualIndex:Int):HealthIcon
+	{
+		if (visualIndex < 0 || visualIndex >= iconAt.length) return null;
+		return iconAt[visualIndex];
+	}
+
+	public function boundRowCount():Int
+	{
+		var n:Int = 0;
+		for (row in rowAt) if (row != null) n++;
+		return n;
+	}
+
 	function rebuildFilteredSongs()
 	{
-		// Clear existing song display
-		grpSongs.clear();
-		for (icon in iconArray)
-		{
-			remove(icon);
-			icon.destroy();
-		}
-		iconArray = [];
+		// Recycle every row instead of destroying it: switching the mod filter then costs
+		// the same handful of rows as scrolling, not a full rebuild.
+		parkAllRows();
 		mouseOverlapIndex = -1; // Reset mouse tracking to prevent stale index crash
 		syncedSelection = -1;   // the new rows need a full selection re-seat
+
 
 		// Build filtered indices
 		var currentModFolder:String = modList[curSelectedMod];
@@ -579,34 +708,12 @@ class FreeplayState extends SeiunMenuState
 			}
 		}
 
-		// Create display items for filtered songs
-		var savedModDir:String = Paths.currentModDirectory;
-		for (vi in 0...filteredSongIndices.length)
+		rowAt = [];
+		iconAt = [];
+		for (i in 0...filteredSongIndices.length)
 		{
-			var realIndex:Int = filteredSongIndices[vi];
-			var songData:SongMetadata = songs[realIndex];
-
-			// Use plain song name (mod is shown at top)
-			var songText:Alphabet = new Alphabet(90, 325, songData.songName, true);
-			songText.isMenuItem = true;
-			songText.targetY = vi;
-			grpSongs.add(songText);
-
-			var maxWidth = 980;
-			if (songText.width > maxWidth)
-			{
-				songText.scaleX = maxWidth / songText.width;
-			}
-			songText.snapToPosition();
-
-			// Temporarily switch to the song's original mod folder to load its
-			// character icon, then restore the active (fully loaded) mod.
-			Paths.currentModDirectory = songData.folder;
-			var icon:HealthIcon = new HealthIcon(songData.songCharacter);
-			Paths.currentModDirectory = savedModDir;
-			icon.sprTracker = songText;
-			iconArray.push(icon);
-			add(icon);
+			rowAt.push(null);
+			iconAt.push(null);
 		}
 
 		if (filteredSongIndices.length > 0)
@@ -617,8 +724,154 @@ class FreeplayState extends SeiunMenuState
 			intendedColor = bg.color;
 		}
 
+		refreshRows();
+
+		FreeplayProbe.value('alphabetMs', Std.string(Math.round(probeAlphabetMs)));
+		FreeplayProbe.value('iconMs', Std.string(Math.round(probeIconMs)));
+		FreeplayProbe.value('boundRows', boundRowCount());
+
 		// Update the filter display text
 		updateModFilterText();
+	}
+
+	/** Binds the rows inside the on-screen window and parks everything outside it. */
+	function refreshRows():Void
+	{
+		var count:Int = filteredSongIndices.length;
+		if (count == 0)
+		{
+			parkAllRows();
+			return;
+		}
+
+		var first:Int = Std.int(Math.max(0, curSelected - ROW_WINDOW));
+		var last:Int = Std.int(Math.min(count, curSelected + ROW_WINDOW + 1));
+
+		for (i in 0...rowAt.length)
+		{
+			if (rowAt[i] == null) continue;
+			if (i < first || i >= last) parkRow(i);
+		}
+
+		for (i in first...last)
+		{
+			if (rowAt[i] != null) continue;
+			bindRow(i);
+		}
+
+		for (i in first...last)
+		{
+			var row:Alphabet = rowAt[i];
+			if (row == null) continue;
+			row.targetY = i - curSelected;
+			if (!row.active)
+			{
+				row.snapToPosition();
+				row.active = true;
+				row.visible = true;
+			}
+			var icon:HealthIcon = iconAt[i];
+			if (icon != null) icon.visible = true;
+		}
+	}
+
+	function parkAllRows():Void
+	{
+		for (i in 0...rowAt.length) parkRow(i);
+	}
+
+	/** Returns a row/icon pair to the pool, hiding it and freeing its letters. */
+	function parkRow(index:Int):Void
+	{
+		var row:Alphabet = (index >= 0 && index < rowAt.length) ? rowAt[index] : null;
+		if (row == null) return;
+		rowAt[index] = null;
+
+		FlxTween.cancelTweensOf(row);
+		FlxTween.cancelTweensOf(row.scale);
+		row.text = '';
+		row.alpha = 1;
+		row.active = false;
+		row.visible = false;
+		if (!rowPool.contains(row)) rowPool.push(row);
+
+		var icon:HealthIcon = (index < iconAt.length) ? iconAt[index] : null;
+		iconAt[index] = null;
+		if (icon != null)
+		{
+			FlxTween.cancelTweensOf(icon);
+			FlxTween.cancelTweensOf(icon.scale);
+			icon.alpha = 1;
+			icon.visible = false;
+			icon.sprTracker = null;
+			if (!iconPool.contains(icon)) iconPool.push(icon);
+		}
+	}
+
+	/** Binds the song at visual index `index` to a pooled (or freshly created) row. */
+	function bindRow(index:Int):Void
+	{
+		var realIndex:Int = filteredSongIndices[index];
+		if (realIndex < 0 || realIndex >= songs.length) return;
+		var songData:SongMetadata = songs[realIndex];
+
+		// ── Row ──
+		var probeStart:Float = haxe.Timer.stamp();
+		var row:Alphabet = (rowPool.length > 0) ? rowPool.pop() : null;
+		if (row == null)
+		{
+			row = new Alphabet(90, 325, '', true);
+			row.isMenuItem = true;
+			grpSongs.add(row);
+		}
+		row.setScale(1, 1);
+		row.text = songData.songName;
+		var maxWidth = 980;
+		if (row.width > maxWidth)
+			row.scaleX = maxWidth / row.width;
+		probeAlphabetMs += (haxe.Timer.stamp() - probeStart) * 1000;
+
+		row.targetY = index - curSelected;
+		row.snapToPosition();
+		row.alpha = (index == curSelected) ? 1 : 0.6;
+		row.active = true;
+		row.visible = true;
+		rowAt[index] = row;
+
+		// ── Icon ──
+		// Temporarily switch to the song's original mod folder to load its character
+		// icon, then restore the active (fully loaded) mod.
+		probeStart = haxe.Timer.stamp();
+		var savedModDir:String = Paths.currentModDirectory;
+		Paths.currentModDirectory = songData.folder;
+		var icon:HealthIcon = (iconPool.length > 0) ? iconPool.pop() : null;
+		if (icon == null)
+		{
+			icon = new HealthIcon(songData.songCharacter);
+			add(icon);
+		}
+		else
+		{
+			if (icon.getCharacter() != songData.songCharacter) probeIconChanges++;
+			icon.changeIcon(songData.songCharacter);
+		}
+		Paths.currentModDirectory = savedModDir;
+		probeIconMs += (haxe.Timer.stamp() - probeStart) * 1000;
+
+		icon.sprTracker = row;
+		icon.setPosition(row.x + row.width + 12, row.y - 30);
+		// A recycled icon may still carry the previous selection's scale/face.
+		icon.scale.set(1, 1);
+		if (icon.frameCount == 3 && icon.animation != null && icon.animation.curAnim != null)
+			icon.animation.curAnim.curFrame = 0;
+		icon.alpha = (index == curSelected) ? 1 : 0.6;
+		icon.visible = true;
+		iconAt[index] = icon;
+
+		// A row that scrolls into the window must already carry the selected/unselected
+		// look (scale, brightness, icon face). Without this it shows up at full size
+		// until the cursor moves again, so the list visibly "pops" while scrolling.
+		applyRowLook(index, index == curSelected, false);
 	}
 
 	function updateModFilterText()
@@ -670,6 +923,8 @@ class FreeplayState extends SeiunMenuState
 		{
 			FlxG.sound.music.volume += 0.5 * FlxG.elapsed;
 		}
+
+		updateSelectionCursor(elapsed);
 
 		var targetScoreF:Float = Int64Util.toFloat(intendedScore);
 		var currentScoreF:Float = Int64Util.toFloat(lerpScore);
@@ -729,11 +984,11 @@ class FreeplayState extends SeiunMenuState
 		// Only the rows inside the parked window are on screen, so the hover scan
 		// walks that window instead of the entire song list every single frame.
 		var hoverFirst:Int = Std.int(Math.max(0, curSelected - ROW_WINDOW));
-		var hoverLast:Int = Std.int(Math.min(grpSongs.length, curSelected + ROW_WINDOW + 1));
+		var hoverLast:Int = Std.int(Math.min(rowAt.length, curSelected + ROW_WINDOW + 1));
 		var newMouseOverlapIndex = -1;
 		for (i in hoverFirst...hoverLast) {
-			var song = grpSongs.members[i];
-			var icon = (i < iconArray.length) ? iconArray[i] : null;
+			var song = rowAt[i];
+			var icon = iconAt[i];
 			if (song != null && (FlxG.mouse.overlaps(song) || (icon != null && FlxG.mouse.overlaps(icon)))) {
 				newMouseOverlapIndex = i;
 				break;
@@ -741,16 +996,18 @@ class FreeplayState extends SeiunMenuState
 		}
 		
 		if (mouseOverlapIndex != newMouseOverlapIndex) {
-			if (mouseOverlapIndex >= 0 && mouseOverlapIndex < grpSongs.length && mouseOverlapIndex != curSelected) {
-				grpSongs.members[mouseOverlapIndex].alpha = 0.6;
-				if (mouseOverlapIndex < iconArray.length)
-					iconArray[mouseOverlapIndex].alpha = 0.6;
+			if (mouseOverlapIndex >= 0 && mouseOverlapIndex < rowAt.length && mouseOverlapIndex != curSelected) {
+				var oldRow = rowAt[mouseOverlapIndex];
+				var oldIcon = iconAt[mouseOverlapIndex];
+				if (oldRow != null) oldRow.alpha = 0.6;
+				if (oldIcon != null) oldIcon.alpha = 0.6;
 			}
 			
 			if (newMouseOverlapIndex >= 0 && newMouseOverlapIndex != curSelected) {
-				grpSongs.members[newMouseOverlapIndex].alpha = 1.0;
-				if (newMouseOverlapIndex < iconArray.length)
-					iconArray[newMouseOverlapIndex].alpha = 1.0;
+				var newRow = rowAt[newMouseOverlapIndex];
+				var newIcon = iconAt[newMouseOverlapIndex];
+				if (newRow != null) newRow.alpha = 1.0;
+				if (newIcon != null) newIcon.alpha = 1.0;
 			}
 			
 			mouseOverlapIndex = newMouseOverlapIndex;
@@ -847,17 +1104,19 @@ class FreeplayState extends SeiunMenuState
 			FlxG.sound.play(Paths.sound('cancelMenu'));
 			canInput = false;
 			stopAutoMusic();
-			// Smooth exit: songs fly out, then a short fade into the main menu
-			for (i in 0...grpSongs.length)
+			// Smooth exit: songs fly out, then a short fade into the main menu.
+			// Only the bound rows are on screen; the rest do not exist (virtualized).
+			for (i in 0...rowAt.length)
 			{
-				var it:Alphabet = grpSongs.members[i];
-				var icon:HealthIcon = (i < iconArray.length) ? iconArray[i] : null;
+				var it:Alphabet = rowAt[i];
+				if (it == null) continue;
+				var icon:HealthIcon = iconAt[i];
 
 				// Parked rows are off-screen and the state is gone in 0.42s: fading
 				// them out would allocate a tween per song for nothing.
-				if (it == null || !it.active)
+				if (!it.active)
 				{
-					if (it != null) it.alpha = 0;
+					it.alpha = 0;
 					if (icon != null) icon.alpha = 0;
 					continue;
 				}
@@ -867,7 +1126,8 @@ class FreeplayState extends SeiunMenuState
 				// the top were delayed by seconds and never animated at all.
 				var delay:Float = Math.abs(i - curSelected) * 0.025;
 				FlxTween.tween(it, {alpha: 0, x: it.x - 260}, 0.28, {startDelay: delay, ease: FlxEase.quadIn});
-				FlxTween.tween(icon, {alpha: 0}, 0.28, {startDelay: delay, ease: FlxEase.quadIn});
+				if (icon != null)
+					FlxTween.tween(icon, {alpha: 0}, 0.28, {startDelay: delay, ease: FlxEase.quadIn});
 			}
 			new FlxTimer().start(0.42, function(tmr:FlxTimer)
 			{
@@ -1030,8 +1290,8 @@ class FreeplayState extends SeiunMenuState
 			{
 			#end
 			PlayState.replayMode = false;
-			var selectedSong:Alphabet = grpSongs.members[curSelected];
-			var icon:HealthIcon = iconArray[curSelected]; 
+			var selectedSong:Alphabet = getRow(curSelected);
+			var icon:HealthIcon = getRowIcon(curSelected);
 			
 			var curSongData = getCurrentSong();
 			var songLowercase:String = Paths.formatToSongPath(curSongData.songName);
@@ -1081,7 +1341,7 @@ class FreeplayState extends SeiunMenuState
 			canInput = false;
 			persistentUpdate = false;
 			FlxG.sound.play(Paths.sound('confirmMenu'), 0.7);
-			var sel:Alphabet = grpSongs.members[curSelected];
+			var sel:Alphabet = getRow(curSelected);
 			
 			TraceManager.info('trace.freeplay.currentWeek', 'CURRENT WEEK: {}', [WeekData.getWeekFileName()]);
 				if(colorTween != null) {
@@ -1107,16 +1367,19 @@ class FreeplayState extends SeiunMenuState
 				// Simple, safe exit: selected song pops, others fade, then a
 				// normal transition takes us into PlayState. No camera
 				// zoom/scroll tricks that could leak into gameplay.
-				FlxTween.tween(sel.scale, {x: 1.45, y: 1.45}, 0.25, {ease: FlxEase.quadOut});
-				FlxTween.tween(icon.scale, {x: 1.45, y: 1.45}, 0.25, {ease: FlxEase.quadOut});
-				for (i in 0...grpSongs.length)
+				if (sel != null)
+					FlxTween.tween(sel.scale, {x: 1.45, y: 1.45}, 0.25, {ease: FlxEase.quadOut});
+				if (icon != null)
+					FlxTween.tween(icon.scale, {x: 1.45, y: 1.45}, 0.25, {ease: FlxEase.quadOut});
+				for (i in 0...rowAt.length)
 				{
 					if (i == curSelected) continue;
-					var row:Alphabet = grpSongs.members[i];
-					var rowIcon:HealthIcon = (i < iconArray.length) ? iconArray[i] : null;
-					if (row == null || !row.active)
+					var row:Alphabet = rowAt[i];
+					if (row == null) continue;
+					var rowIcon:HealthIcon = iconAt[i];
+					if (!row.active)
 					{
-						if (row != null) row.alpha = 0;
+						row.alpha = 0;
 						if (rowIcon != null) rowIcon.alpha = 0;
 						continue;
 					}
@@ -1191,7 +1454,6 @@ class FreeplayState extends SeiunMenuState
 
 	public function changeSelection(change:Int = 0, playSound:Bool = true)
 	{
-		
 		if(playSound) FlxG.sound.play(Paths.sound('scrollMenu'), 0.4);
 
 		curSelected += change;
@@ -1222,17 +1484,19 @@ class FreeplayState extends SeiunMenuState
 		missingTextBG.visible = false;
 		isShowingError = false;
 		
-		// ── Selection look: only the rows that actually changed ──
+		// ── Rows: bind the window, then tweak only the two rows whose look changed ──
 		// The previous version cancelled and re-created two tweens for *every* song
 		// on every cursor move (plus a cancelTweensOf sweep over all of them), so a
 		// long list allocated hundreds of tween objects per key press. That is the
 		// frame drop that showed up once there were many songs.
+		refreshRows();
+
 		var previous:Int = syncedSelection;
-		if (previous < 0 || previous >= grpSongs.length)
+		if (previous < 0 || previous >= filteredSongIndices.length)
 		{
-			// Fresh list (create / mod filter switch): seat every row in one pass.
-			for (i in 0...grpSongs.length)
-				applyRowLook(i, i == curSelected, false);
+			// Fresh list (create / mod filter switch): seat every bound row in one pass.
+			for (i in 0...rowAt.length)
+				if (rowAt[i] != null) applyRowLook(i, i == curSelected, false);
 		}
 		else if (previous != curSelected)
 		{
@@ -1249,18 +1513,6 @@ class FreeplayState extends SeiunMenuState
 			intendedRating = Highscore.getRating(curSong.songName, curDifficulty);
 		}
 		#end
-
-		var bullShit:Int = 0;
-		for (item in grpSongs.members)
-		{
-			item.targetY = bullShit - curSelected;
-			bullShit++;
-			item.alpha = (item.targetY == 0) ? 1 : 0.6;
-		}
-
-		// Every row now knows where it should sit, so park the ones that are too far
-		// away to be seen (and wake up whichever rows just scrolled into view).
-		applyRowWindow();
 
 		// NOTE: Do NOT set Paths.currentModDirectory here!
 		// The globally active mod (selected via ModSelectSubstate / MainMenuState)
@@ -1330,18 +1582,32 @@ class FreeplayState extends SeiunMenuState
 	{
 		if (index < 0) return;
 
-		var item:Alphabet = (index < grpSongs.length) ? grpSongs.members[index] : null;
+		var item:Alphabet = getRow(index);
 		if (item != null)
 		{
 			var target:Float = selected ? 1.2 : 0.85;
+			// Keep a very long title inside the list column: shrink both states by the same
+			// factor instead of letting the selected scale clip the text.
+			if (item.width > 0)
+			{
+				var maxWidth:Float = 980;
+				var wanted:Float = item.width * 1.2;
+				if (wanted > maxWidth) target *= maxWidth / wanted;
+			}
 			FlxTween.cancelTweensOf(item.scale);
 			if (animate)
 				FlxTween.tween(item.scale, {x: target, y: target}, 0.25, {ease: selected ? FlxEase.backOut : FlxEase.quadOut});
 			else
 				item.scale.set(target, target);
+
+			// Brightness. The rows are pooled, so the alpha a row got when it was first
+			// bound stayed on it forever unless the selection look rewrites it: with the
+			// cursor moving, every row kept the dimness of whatever index it was born at
+			// and only the first bound row looked selected.
+			item.alpha = selected ? 1 : 0.6;
 		}
 
-		var icon:HealthIcon = (index < iconArray.length) ? iconArray[index] : null;
+		var icon:HealthIcon = getRowIcon(index);
 		if (icon == null) return;
 
 		FlxTween.cancelTweensOf(icon.scale);
@@ -1357,44 +1623,22 @@ class FreeplayState extends SeiunMenuState
 			icon.animation.curAnim.curFrame = selected ? 2 : 0;
 	}
 
-	/**
-	 * Parks every song row outside the on-screen window.
-	 *
-	 * A parked row keeps its target position (so it is still laid out correctly) but
-	 * stops updating its letters and stops drawing. Waking one up snaps it into place
-	 * first, because its lerp was frozen while the selection moved on - without that
-	 * it would visibly slide in from wherever it was parked.
-	 */
-	function applyRowWindow():Void
+	/** Keeps the ">" cursor glued to the highlighted row (hidden during previews/errors). */
+	function updateSelectionCursor(elapsed:Float):Void
 	{
-		var first:Int = Std.int(Math.max(0, curSelected - ROW_WINDOW));
-		var last:Int = Std.int(Math.min(grpSongs.length, curSelected + ROW_WINDOW + 1));
+		if (selCursor == null) return;
+		uiTime += elapsed;
 
-		for (i in 0...grpSongs.length)
+		var row:Alphabet = getRow(curSelected);
+		if (row == null || playingMusic || paused || isShowingError || !canInput)
 		{
-			var item:Alphabet = grpSongs.members[i];
-			var icon:HealthIcon = (i < iconArray.length) ? iconArray[i] : null;
-			var onScreen:Bool = (i >= first && i < last);
-
-			if (icon != null) icon.visible = onScreen;
-
-			if (item == null) continue;
-			if (onScreen)
-			{
-				if (item.active) continue;
-				item.snapToPosition();
-				item.alpha = (i == curSelected) ? 1 : 0.6;
-				item.visible = true;
-				item.active = true;
-			}
-			else
-			{
-				if (!item.active) continue;
-				item.snapToPosition();
-				item.active = false;
-				item.visible = false;
-			}
+			selCursor.visible = false;
+			return;
 		}
+
+		selCursor.visible = true;
+		selCursor.x = row.x - selCursor.width - 14;
+		selCursor.y = row.y + (row.height - selCursor.height) * 0.5 + Math.sin(uiTime * 3.2) * 5;
 	}
 
 	public function positionHighscore() {
@@ -1831,16 +2075,19 @@ class FreeplayState extends SeiunMenuState
 	{
 		wasVisible = new Map();
 		
-		for (i in 0...grpSongs.length) {
-			// Hide every song (including the selected one) so the preview UI
-			// never overlaps the list.
-			wasVisible.set(grpSongs.members[i], grpSongs.members[i].visible);
-			grpSongs.members[i].visible = false;
-		}
-		
-		for (i in 0...iconArray.length) {
-			wasVisible.set(iconArray[i], iconArray[i].visible);
-			iconArray[i].visible = false;
+		for (i in 0...rowAt.length) {
+			// Hide every song row (including the selected one) so the preview UI
+			// never overlaps the list. Unbound indices do not exist.
+			var row = rowAt[i];
+			if (row == null) continue;
+			wasVisible.set(row, row.visible);
+			row.visible = false;
+
+			var icon = iconAt[i];
+			if (icon != null) {
+				wasVisible.set(icon, icon.visible);
+				icon.visible = false;
+			}
 		}
 		
 		wasVisible.set(scoreBG, scoreBG.visible);
@@ -1856,15 +2103,15 @@ class FreeplayState extends SeiunMenuState
 
 	public function restoreNonPreviewElements()
 	{
-		for (i in 0...grpSongs.length) {
-			if (wasVisible.exists(grpSongs.members[i])) {
-				grpSongs.members[i].visible = wasVisible.get(grpSongs.members[i]);
+		for (i in 0...rowAt.length) {
+			var row = rowAt[i];
+			if (row != null && wasVisible.exists(row)) {
+				row.visible = wasVisible.get(row);
 			}
-		}
-		
-		for (i in 0...iconArray.length) {
-			if (wasVisible.exists(iconArray[i])) {
-				iconArray[i].visible = wasVisible.get(iconArray[i]);
+
+			var icon = iconAt[i];
+			if (icon != null && wasVisible.exists(icon)) {
+				icon.visible = wasVisible.get(icon);
 			}
 		}
 		if (wasVisible.exists(scoreBG)) scoreBG.visible = wasVisible.get(scoreBG);

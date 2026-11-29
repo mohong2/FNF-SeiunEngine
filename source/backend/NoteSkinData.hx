@@ -47,7 +47,9 @@ class NoteSkinData {
 			// declaration keeps its original visibility.
 		var directories:Array<Array<String>> = [[@:privateAccess Paths.getLibraryPathForce('', 'shared'), '']];
 		#if MODS_ALLOWED
-		directories.push([Paths.mods(), '']);
+		// Root-level note skin lists: the local mods/ folder, then every extra mod root.
+		for (i in 0...backend.ModRoots.rootCount())
+			directories.push([backend.ModRoots.rootPath(i), '']);
 
 		for (mod in Mods.parseList().enabled)
 		{

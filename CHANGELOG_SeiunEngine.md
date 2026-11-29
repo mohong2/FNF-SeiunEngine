@@ -733,6 +733,16 @@
 
 ---
 
+### 2026年11月29日 —— 多模组文件夹与 Freeplay 加载优化
+
+- 新增「多模组文件夹」：在「模组」菜单的 `MOD FOLDERS` 里可以添加任意多个外部目录（另一个整合包的安装目录，或它的 `mods` 目录都可以），所有根目录的模组合并进同一份列表，主菜单 Mod Select / Freeplay 过滤 / Story / 脚本的行为一致。目录列表保存在独立的 `mod_roots` FlxSave 中，与 ClientPrefs / 主存档分离，同一台机器上的所有引擎副本共享。详见 `Modding.md` 的「多模组文件夹」一节。
+- 同名模组文件夹现在是**两个独立模组**（内部键 `Foo` / `Foo [2]`，界面显示来源目录）：启用状态、`modsList.txt`、脚本和资源解析互不影响，以前只会有第一个生效。
+- 模组文件夹界面完整支持鼠标 / 触屏（每一行、添加、浏览、删除、关闭都能点按）。安卓新增内置目录浏览器，并且必须授予存储权限；未授权时显示 `GRANT ACCESS` 并拒绝添加。
+- 修复 Freeplay 选中行的高亮 / 放大不跟随光标（只有第一行一直亮）以及选中行左侧的 `>` 指示箭头消失的问题。
+- Freeplay 进入速度：只创建屏幕窗口内的歌曲行（滚动时回收，换过滤也一样），解析后的周目 JSON 按「大小 + 修改时间」缓存，读取分数不再触发整份存档写盘。实测 61 个模组目录 / 220 首歌：进入 Freeplay 的创建耗时 ~1.2 s → ~0.11 s，连续翻页 606 次 ~4.7 s → ~1.0 s；再挂一个根目录（113 个目录 / 293 首）时约 0.13 s。
+
+---
+
 ### 鸣谢
 
 感谢所有参与测试的人员，你们的宝贵反馈是推动引擎不断完善的重要力量。
@@ -1077,6 +1087,16 @@ Bundled regression harness (temp/touch-fix-test/TouchFixTest.hx): replicates the
 - Camera changes reverted: camGame back to FlxCamera, camFollow back to FlxPoint — PsychCamera's exponential smoothing and freezeCamera are gone, back to stock 0.6.3 camera behavior.
 - Online: server.zip (15KB → 33MB) and online.zip refreshed; PlayState gained spectate mode, per-player skin replacement + nameplates, start gate, and host-only pause messaging.
 - ⚠ Heads up: the current online code is NOT compiled into the game at all (ONLINE_ALLOWED is still commented out) — it's honestly a mess, so don't get your hopes up or ask when it ships. The code is just sitting there for now.
+
+---
+
+### November 29, 2026 — Extra mod folders & Freeplay load speed
+
+- New **extra mod folders**: the Mods menu's `MOD FOLDERS` button adds any number of external roots (another install's directory, or its `mods/` folder). Every root's mods are merged into one list, so Mod Select, Freeplay's TAB filter, Story, scripts and options behave exactly as if the mods lived in the local `mods/`. The folder list is stored in its own `mod_roots` FlxSave, separate from ClientPrefs and the main save, and is shared by every SeiunEngine copy on the machine. See the "Extra mod folders" section of `Modding.md`.
+- A folder name that exists in two roots is now **two independent mods** (internal keys `Foo` / `Foo [2]`, displayed with their source root): enable state, `modsList.txt`, scripts and asset lookups no longer collide; previously only the first copy was usable.
+- The mod-folder manager is fully mouse/touch driven (rows and every button are tappable). Android gets a built-in directory browser and requires storage access; without it the screen shows `GRANT ACCESS` and refuses to add folders.
+- Fixed Freeplay's selected-row highlight/scale not following the cursor (only the first row stayed bright) and the missing `>` cursor next to the selected song.
+- **Freeplay entry**: only the rows inside the on-screen window are created (rows are recycled while scrolling and on filter switches), parsed week JSONs are cached by file size + mtime, and read-only score lookups no longer serialise and flush the whole save file. Measured with 61 mod folders / 220 songs: Freeplay create ~1.2 s → ~0.11 s; 606 selection steps ~4.7 s → ~1.0 s. With one extra root (113 folders / 293 songs) create stays around 0.13 s.
 - PlayState key-check now uses pre-allocated buffers with reentrancy guards — no more per-frame array allocations on Android.
 - Fixed PsychUIDropDownMenu positioning under wheel / re-parenting, plus a pile of small editor, pause-menu and LoadingState fixes.
 - New settings: Turbo Mode, Note RGB Shader.

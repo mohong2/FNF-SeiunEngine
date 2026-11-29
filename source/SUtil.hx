@@ -269,6 +269,59 @@ class SUtil
 	}
 
 	/**
+	 * True when the game can actually read the public storage tree (where players keep
+	 * their mod folders). Android 11+ needs the special "All files access" permission;
+	 * older versions need the normal READ_EXTERNAL_STORAGE runtime permission.
+	 * The extra mod folders feature is unusable without this, so its UI gates on it.
+	 */
+	public static function hasStorageAccess():Bool
+	{
+		#if android
+		try
+		{
+			if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R)
+				return AndroidEnvironment.isExternalStorageManager();
+
+			var granted = AndroidPermissions.getGrantedPermissions();
+			return granted.contains('android.permission.READ_EXTERNAL_STORAGE');
+		}
+		catch (e:Dynamic)
+		{
+			return false;
+		}
+		#else
+		return true;
+		#end
+	}
+
+	/** Asks for the storage permission the current Android version needs. */
+	public static function requestStorageAccess():Void
+	{
+		#if android
+		try
+		{
+			if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R)
+			{
+				if (AndroidEnvironment.isExternalStorageManager()) return;
+				AndroidSettings.requestSetting('MANAGE_APP_ALL_FILES_ACCESS_PERMISSION');
+			}
+			else
+			{
+				var granted = AndroidPermissions.getGrantedPermissions();
+				if (!granted.contains('android.permission.READ_EXTERNAL_STORAGE'))
+					AndroidPermissions.requestPermission('READ_EXTERNAL_STORAGE');
+				if (!granted.contains('android.permission.WRITE_EXTERNAL_STORAGE'))
+					AndroidPermissions.requestPermission('WRITE_EXTERNAL_STORAGE');
+			}
+		}
+		catch (e:Dynamic)
+		{
+			maybeRequestAllFilesAccess();
+		}
+		#end
+	}
+
+	/**
 	 * Android 11+ "All files access" prompt.
 	 * Called after Language.load so the dialog is properly localized, and uses
 	 * backend.Dialog (Material-styled native dialog) instead of hardcoded text.
@@ -437,6 +490,12 @@ class SUtil
 		{
 			CoolUtil.traceMsg('trace.storage.cwdFailed', 'Could not use {} as the working directory ({})', [root, e]);
 		}
+
+		#if MODS_ALLOWED
+		// The local mods/ root is derived from the working directory, so a moved storage
+		// root must also move root 0 of the mod-folder list.
+		backend.ModRoots.onCwdChanged();
+		#end
 
 		// Verify the process really moved: if the sandbox refuses the chdir, every
 		// relative read runs against a different root than the engine assumes.

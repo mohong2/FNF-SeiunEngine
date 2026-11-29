@@ -193,6 +193,12 @@ implements Scrollable
 		super.update(elapsed);
 	}
 
+	/** Drops the cached alphabet frame indices (called when mod assets change). */
+	public static function clearAnimCache():Void
+	{
+		AlphaCharacter.clearAnimIndexCache();
+	}
+
 	public function snapToPosition()
 	{
 		if (isMenuItem)
@@ -404,14 +410,12 @@ class AlphaCharacter extends FlxSprite
 			if(curLetter != null && curLetter.anim != null) alphaAnim = curLetter.anim;
 
 			var anim:String = alphaAnim + suffix;
-			animation.addByPrefix(anim, anim, 24);
-			animation.play(anim, true);
+			playPrefix(anim);
 			if(animation.curAnim == null)
 			{
 				if(suffix != ' bold') suffix = ' normal';
 				anim = 'question' + suffix;
-				animation.addByPrefix(anim, anim, 24);
-				animation.play(anim, true);
+				playPrefix(anim);
 			}
 		}
 		updateHitbox();
@@ -420,6 +424,46 @@ class AlphaCharacter extends FlxSprite
 	{
 		var ascii = StringTools.fastCodeAt(c, 0);
 		return (ascii >= 65 && ascii <= 90) || (ascii >= 97 && ascii <= 122);
+	}
+
+	/**
+	 * Frame indices of every alphabet animation, keyed by animation name + atlas.
+	 *
+	 * FlxAnimationController.addByPrefix() scans the whole atlas, sorts the matches and
+	 * maps each frame back to an index on *every* call. An Alphabet builds one sprite per
+	 * letter, so a long Freeplay list repeated that work thousands of times (and every
+	 * recycled row paid for it again). The indices only depend on the atlas and the
+	 * prefix, so they are cached once and replayed through animation.add().
+	 */
+	static var animIndexCache:Map<String, Array<Int>> = new Map();
+
+	public static function clearAnimIndexCache():Void
+	{
+		animIndexCache = new Map();
+	}
+
+	inline function prefixCacheKey(anim:String):String
+	{
+		var atlasKey:String = (frames != null && frames.parent != null) ? frames.parent.assetsKey : '';
+		return anim + '|' + atlasKey;
+	}
+
+	function playPrefix(anim:String):Void
+	{
+		var key:String = prefixCacheKey(anim);
+		var cached:Array<Int> = animIndexCache.get(key);
+		if (cached != null)
+		{
+			animation.add(anim, cached, 24);
+			animation.play(anim, true);
+			return;
+		}
+
+		animation.addByPrefix(anim, anim, 24);
+		animation.play(anim, true);
+		var cur = animation.curAnim;
+		if (cur != null && cur.frames != null && cur.frames.length > 0)
+			animIndexCache.set(key, cur.frames.copy());
 	}
 
 	private function set_image(name:String)

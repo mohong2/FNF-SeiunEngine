@@ -11,6 +11,8 @@ import haxe.format.JsonParser;
 
 using StringTools;
 
+typedef WeekCacheEntry = {size:Int, mtime:Float, data:Dynamic};
+
 typedef WeekFile =
 {
 	// JSON variables
@@ -92,8 +94,14 @@ class WeekData {
 		#if MODS_ALLOWED
 		var disabledMods:Array<String> = [];
 		var modsListPath:String = 'modsList.txt';
+
+		// Scan order decides which copy of a week wins:
+		//   1. the game's own mods/ folder, 2. the base assets/, 3. every extra mod root
+		//      (their root-level weeks/), 4. the actively selected mod, 5. modsList.txt
+		//      order, 6. every remaining mod folder.
 		var directories:Array<String> = [Paths.mods(), Paths.getPreloadPath()];
-		var originalLength:Int = directories.length;
+		for (i in 1...backend.ModRoots.rootCount())
+			directories.push(backend.ModRoots.rootPath(i));
 
 		// ── Insert the actively selected mod's folder right after vanilla ──
 		// so its weeks are found before other mods' weeks.
@@ -112,17 +120,18 @@ class WeekData {
 			for (i in 0...stuff.length)
 			{
 				var splitName:Array<String> = stuff[i].trim().split('|');
+				if(splitName.length < 2) continue;
 				if(splitName[1] == '0') // Disable mod
 				{
 					disabledMods.push(splitName[0]);
 				}
 				else // Sort mod loading order based on modsList.txt file
 				{
-					var path = haxe.io.Path.join([Paths.mods(), splitName[0]]);
+					var path:String = backend.ModRoots.pathForFolder(splitName[0]);
 					//trace('trying to push: ' + splitName[0]);
-					if (sys.FileSystem.isDirectory(path) && !Paths.ignoreModFolders.contains(splitName[0]) && !disabledMods.contains(splitName[0]) && !directories.contains(path + '/'))
+					if (sys.FileSystem.isDirectory(path) && !Paths.ignoreModFolders.contains(splitName[0]) && !disabledMods.contains(splitName[0]) && !directories.contains(path))
 					{
-						directories.push(path + '/');
+						directories.push(path);
 						//trace('pushed Directory: ' + splitName[0]);
 					}
 				}
@@ -132,7 +141,7 @@ class WeekData {
 		var modsDirectories:Array<String> = Paths.getModDirectories();
 		for (folder in modsDirectories)
 		{
-			var pathThing:String = haxe.io.Path.join([Paths.mods(), folder]) + '/';
+			var pathThing:String = backend.ModRoots.pathForFolder(folder);
 			if (!disabledMods.contains(folder) && !directories.contains(pathThing))
 			{
 				directories.push(pathThing);
@@ -141,9 +150,94 @@ class WeekData {
 		}
 		#else
 		var directories:Array<String> = [Paths.getPreloadPath()];
-		var originalLength:Int = directories.length;
 		#end
 
+		#if MODS_ALLOWED
+		#if sys
+		// Reset the per-scan bookkeeping so the cache file only lists the weeks that
+		// still exist after this scan (a deleted mod folder must not linger there).
+		ensureWeekCache();
+		weekCacheTouched = new Map();
+		weekCacheDirty = false;
+		#end
+
+		// ── One directory listing per week folder, reused by both passes ──
+		// The old shape asked FileSystem.exists() for every preload week in every
+		// directory (hundreds of syscalls with many mods) and then listed the same
+		// folders again. Listing once and indexing the names is equivalent: the first
+		// pass only looks for `<name>.json`, which a listing already answers.
+		var weekFiles:Array<Array<String>> = [];
+		var weekFileIndex:Array<Map<String, String>> = [];
+		var weekDirExists:Array<Bool> = [];
+		for (i in 0...directories.length)
+		{
+			var files:Array<String> = [];
+			var index:Map<String, String> = new Map();
+			var directory:String = directories[i] + 'weeks/';
+			var exists:Bool = FileSystem.exists(directory);
+			if (exists)
+			{
+				try
+				{
+					for (file in FileSystem.readDirectory(directory))
+					{
+						var path:String = haxe.io.Path.join([directory, file]);
+						if (sys.FileSystem.isDirectory(path) || !file.endsWith('.json')) continue;
+						files.push(file);
+						var key:String = file.substr(0, file.length - 5);
+						if (!index.exists(key)) index.set(key, path);
+					}
+				}
+				catch (e:Dynamic) {}
+			}
+			weekFiles.push(files);
+			weekFileIndex.push(index);
+			weekDirExists.push(exists);
+		}
+
+		var sexList:Array<String> = CoolUtil.coolTextFile(Paths.getPreloadPath('weeks/weekList.txt'));
+		for (i in 0...sexList.length) {
+			for (j in 0...directories.length) {
+				if (weeksLoaded.exists(sexList[i])) break;
+				if (!weekFileIndex[j].exists(sexList[i])) continue;
+
+				var week:WeekFile = getWeekFile(weekFileIndex[j].get(sexList[i]));
+				if(week != null) {
+					var weekFile:WeekData = new WeekData(week, sexList[i]);
+					weekFile.folder = folderOfDirectory(directories[j]);
+
+					if(weekFile != null && (isStoryMode == null || (isStoryMode && !weekFile.hideStoryMode) || (!isStoryMode && !weekFile.hideFreeplay))) {
+						weeksLoaded.set(sexList[i], weekFile);
+						weeksList.push(sexList[i]);
+					}
+				}
+			}
+		}
+
+		for (i in 0...directories.length) {
+			if (!weekDirExists[i]) continue;
+
+			var directory:String = directories[i] + 'weeks/';
+			var folder:String = folderOfDirectory(directories[i]);
+			var listOfWeeks:Array<String> = CoolUtil.coolTextFile(directory + 'weekList.txt');
+			for (daWeek in listOfWeeks)
+			{
+				if (weekFileIndex[i].exists(daWeek))
+				{
+					addWeek(daWeek, weekFileIndex[i].get(daWeek), folder);
+				}
+			}
+
+			for (file in weekFiles[i])
+			{
+				addWeek(file.substr(0, file.length - 5), haxe.io.Path.join([directory, file]), folder);
+			}
+		}
+
+		#if sys
+		if (weekCacheDirty) saveWeekCache();
+		#end
+		#else
 		var sexList:Array<String> = CoolUtil.coolTextFile(Paths.getPreloadPath('weeks/weekList.txt'));
 		for (i in 0...sexList.length) {
 			for (j in 0...directories.length) {
@@ -152,13 +246,6 @@ class WeekData {
 					var week:WeekFile = getWeekFile(fileToCheck);
 					if(week != null) {
 						var weekFile:WeekData = new WeekData(week, sexList[i]);
-
-						#if MODS_ALLOWED
-						if(j >= originalLength) {
-							weekFile.folder = directories[j].substring(Paths.mods().length, directories[j].length-1);
-						}
-						#end
-
 						if(weekFile != null && (isStoryMode == null || (isStoryMode && !weekFile.hideStoryMode) || (!isStoryMode && !weekFile.hideFreeplay))) {
 							weeksLoaded.set(sexList[i], weekFile);
 							weeksList.push(sexList[i]);
@@ -167,35 +254,45 @@ class WeekData {
 				}
 			}
 		}
-
-		#if MODS_ALLOWED
-		for (i in 0...directories.length) {
-			var directory:String = directories[i] + 'weeks/';
-			if(FileSystem.exists(directory)) {
-				var listOfWeeks:Array<String> = CoolUtil.coolTextFile(directory + 'weekList.txt');
-				for (daWeek in listOfWeeks)
-				{
-					var path:String = directory + daWeek + '.json';
-					if(sys.FileSystem.exists(path))
-					{
-						addWeek(daWeek, path, directories[i], i, originalLength);
-					}
-				}
-
-				for (file in FileSystem.readDirectory(directory))
-				{
-					var path = haxe.io.Path.join([directory, file]);
-					if (!sys.FileSystem.isDirectory(path) && file.endsWith('.json'))
-					{
-						addWeek(file.substr(0, file.length - 5), path, directories[i], i, originalLength);
-					}
-				}
-			}
-		}
 		#end
 	}
 
-	private static function addWeek(weekToCheck:String, path:String, directory:String, i:Int, originalLength:Int)
+	/**
+	 * Which mod folder the weeks inside `directory` belong to. Empty for the base game
+	 * (local mods/ and assets/), a plain folder name for a mod folder in any root, and a
+	 * root marker (see backend.ModRoots) for weeks that sit directly in an extra root.
+	 */
+	private static function folderOfDirectory(directory:String):String
+	{
+		#if MODS_ALLOWED
+		// Returns the mod *key*, not just the folder name: two roots may both contain
+		// "Foo", and the key ("Foo", "Foo [2]") is what modsList.txt / Paths understand.
+		return backend.ModRoots.keyForPath(directory);
+		#else
+		return '';
+		#end
+	}
+
+	static function sameDirectory(a:String, b:String):Bool
+	{
+		if (a == null || b == null) return false;
+		return normalizeDirectory(a) == normalizeDirectory(b);
+	}
+
+	static function startsWithDirectory(path:String, prefix:String):Bool
+	{
+		return normalizeDirectory(path).startsWith(normalizeDirectory(prefix));
+	}
+
+	static function normalizeDirectory(p:String):String
+	{
+		p = p.split('\\').join('/');
+		while (p.indexOf('//') >= 0) p = p.split('//').join('/');
+		if (!p.endsWith('/')) p += '/';
+		return p.toLowerCase();
+	}
+
+	private static function addWeek(weekToCheck:String, path:String, folder:String)
 	{
 		if(!weeksLoaded.exists(weekToCheck))
 		{
@@ -203,12 +300,9 @@ class WeekData {
 			if(week != null)
 			{
 				var weekFile:WeekData = new WeekData(week, weekToCheck);
-				if(i >= originalLength)
-				{
-					#if MODS_ALLOWED
-					weekFile.folder = directory.substring(Paths.mods().length, directory.length-1);
-					#end
-				}
+				#if MODS_ALLOWED
+				weekFile.folder = folder;
+				#end
 				if((PlayState.isStoryMode && !weekFile.hideStoryMode) || (!PlayState.isStoryMode && !weekFile.hideFreeplay))
 				{
 					weeksLoaded.set(weekToCheck, weekFile);
@@ -218,35 +312,167 @@ class WeekData {
 		}
 	}
 
+	// ── Parsed-week cache ────────────────────────────────────────────────────────────
+	// Freeplay / Story re-read every mod's week JSON on each entry. With many mods that
+	// is the difference between a snappy menu and a visible pause. The cache stores the
+	// *parsed* WeekFile keyed by path + size + mtime, so an unchanged week costs one stat
+	// instead of a file read plus a tolerant-JSON parse. It is written only when a week
+	// file actually changed, and the file is a plain JSON document under cache/.
+	#if sys
+	static var weekCacheLoaded:Bool = false;
+	static var weekCache:Map<String, WeekCacheEntry> = new Map();
+	static var weekCacheTouched:Map<String, Bool> = new Map();
+	static var weekCacheDirty:Bool = false;
+	/** Diagnostics for the Freeplay probe. */
+	public static var weekCacheHits:Int = 0;
+	public static var weekCacheMisses:Int = 0;
+	#end
+
 	private static function getWeekFile(path:String):WeekFile {
-		var rawJson:String = null;
-		#if MODS_ALLOWED
-		if(FileSystem.exists(path)) {
-			rawJson = File.getContent(path);
+		#if (MODS_ALLOWED && sys)
+		ensureWeekCache();
+
+		var stat:sys.FileStat = null;
+		try
+		{
+			if (FileSystem.exists(path)) stat = FileSystem.stat(path);
 		}
+		catch (e:Dynamic) {}
+
+		if (stat == null) return null;
+
+		var key:String = weekCacheKey(path);
+		var mtime:Float = stat.mtime.getTime();
+		var cached:WeekCacheEntry = weekCache.get(key);
+		if (cached != null && cached.size == stat.size && cached.mtime == mtime)
+		{
+			weekCacheTouched.set(key, true);
+			weekCacheHits++;
+			return cast cached.data;
+		}
+
+		var rawJson:String = null;
+		try { rawJson = File.getContent(path); } catch (e:Dynamic) { rawJson = null; }
+		var parsed:WeekFile = parseWeekJson(rawJson, path);
+		if (parsed != null)
+		{
+			weekCache.set(key, {size: stat.size, mtime: mtime, data: parsed});
+			weekCacheTouched.set(key, true);
+			weekCacheDirty = true;
+			weekCacheMisses++;
+		}
+		return parsed;
+		#elseif MODS_ALLOWED
+		return null;
 		#else
+		var rawJson:String = null;
 		if(OpenFlAssets.exists(path)) {
 			rawJson = Assets.getText(path);
 		}
+		return parseWeekJson(rawJson, path);
 		#end
+	}
 
-		if(rawJson != null && rawJson.length > 0) {
-			// tolerant parser (same as 0.7.3), so slightly broken JSON (missing commas etc.) still loads
+	private static function parseWeekJson(rawJson:String, path:String):WeekFile
+	{
+		if(rawJson == null || rawJson.length == 0) return null;
+
+		// tolerant parser (same as 0.7.3), so slightly broken JSON (missing commas etc.) still loads
+		try {
+			return cast tjson.TJSON.parse(rawJson);
+		}
+		catch(e:Dynamic) {
+			// strict fallback; if that also fails, skip the week instead of crashing the game
 			try {
-				return cast tjson.TJSON.parse(rawJson);
+				return cast Json.parse(rawJson);
 			}
-			catch(e:Dynamic) {
-				// strict fallback; if that also fails, skip the week instead of crashing the game
-				try {
-					return cast Json.parse(rawJson);
-				}
-				catch(e2:Dynamic) {
-					trace('WARNING: Could not parse week file "' + path + '", skipping it. Error: ' + e2);
-				}
+			catch(e2:Dynamic) {
+				trace('WARNING: Could not parse week file "' + path + '", skipping it. Error: ' + e2);
 			}
 		}
 		return null;
 	}
+
+	static function weekCacheKey(path:String):String
+	{
+		return path.split('\\').join('/');
+	}
+
+	static function weekCachePath():String
+	{
+		return 'cache/weeks_cache.json';
+	}
+
+	#if (sys && MODS_ALLOWED)
+	static function ensureWeekCache():Void
+	{
+		if (weekCacheLoaded) return;
+		weekCacheLoaded = true;
+		weekCache = new Map();
+		weekCacheTouched = new Map();
+		weekCacheHits = 0;
+		weekCacheMisses = 0;
+
+		try
+		{
+			var path:String = weekCachePath();
+			if (!FileSystem.exists(path)) return;
+			var raw:String = File.getContent(path);
+			if (raw == null || raw.length == 0) return;
+			var parsed:Dynamic = Json.parse(raw);
+			if (parsed == null || parsed.version != 1 || parsed.files == null) return;
+
+			for (key in Reflect.fields(parsed.files))
+			{
+				var entry:Dynamic = Reflect.field(parsed.files, key);
+				if (entry == null) continue;
+				var size:Dynamic = Reflect.field(entry, 'size');
+				var mtime:Dynamic = Reflect.field(entry, 'mtime');
+				var data:Dynamic = Reflect.field(entry, 'week');
+				if (size == null || mtime == null || data == null) continue;
+				weekCache.set(key, {size: cast size, mtime: cast mtime, data: data});
+			}
+		}
+		catch (e:Dynamic)
+		{
+			weekCache = new Map();
+			weekCacheTouched = new Map();
+		}
+	}
+
+	static function saveWeekCache():Void
+	{
+		weekCacheDirty = false;
+		try
+		{
+			var files:Dynamic = {};
+			for (key in weekCacheTouched.keys())
+			{
+				var entry:WeekCacheEntry = weekCache.get(key);
+				if (entry == null) continue;
+				Reflect.setField(files, key, {size: entry.size, mtime: entry.mtime, week: entry.data});
+			}
+
+			var text:String = Json.stringify({version: 1, files: files});
+			var path:String = weekCachePath();
+			var folder:String = haxe.io.Path.directory(path);
+			if (folder != null && folder.length > 0 && !FileSystem.exists(folder))
+				FileSystem.createDirectory(folder);
+			File.saveContent(path, text);
+
+			// Keep only what was written: a week folder that disappeared must not stay
+			// in memory (or in the file) forever.
+			var kept:Map<String, WeekCacheEntry> = new Map();
+			for (key in weekCacheTouched.keys())
+			{
+				var entry:WeekCacheEntry = weekCache.get(key);
+				if (entry != null) kept.set(key, entry);
+			}
+			weekCache = kept;
+		}
+		catch (e:Dynamic) {}
+	}
+	#end
 
 	//   FUNCTIONS YOU WILL PROBABLY NEVER NEED TO USE
 
@@ -318,11 +544,15 @@ class WeekData {
 	 */
 	public static function getModFolderDisplayName(modFolder:String):String
 	{
+		#if MODS_ALLOWED
+		return backend.ModRoots.displayName(modFolder);
+		#else
 		if (modFolder == null || modFolder.length == 0)
 			return Language.get("WeekData.vanilla", "Vanilla");
 		if (modFolder == '__ALL__')
 			return Language.get("WeekData.allMods", "All Mods");
 		return modFolder;
+		#end
 	}
 
 	/**

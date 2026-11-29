@@ -523,14 +523,17 @@ class Paths
 				#end
 			}
 		}
-		// 3. Check root mods/
-		var file:String = mods('videos/' + key + '.' + VIDEO_EXT);
-		if(FileSystem.exists(file)) {
-			#if windows
-			return file.split('\\').join('/');
-			#else
-			return file;
-			#end
+		// 3. Check the root-level assets of every mod root
+		for (i in 0...backend.ModRoots.rootCount())
+		{
+			var file:String = backend.ModRoots.rootPath(i) + 'videos/' + key + '.' + VIDEO_EXT;
+			if(FileSystem.exists(file)) {
+				#if windows
+				return file.split('\\').join('/');
+				#else
+				return file;
+				#end
+			}
 		}
 		#end
 		return 'assets/videos/$key.$VIDEO_EXT';
@@ -737,9 +740,12 @@ class Paths
 				if(FileSystem.exists(folder) && !foldersToCheck.contains(folder)) foldersToCheck.push(folder);
 			}
 
-			// 3. Root "mods/" folder
-			var folder:String = Paths.mods(fileToFind);
-			if(FileSystem.exists(folder) && !foldersToCheck.contains(folder)) foldersToCheck.push(folder);
+			// 3. Root-level assets of every mod root (local mods/ first)
+			for (i in 0...backend.ModRoots.rootCount())
+			{
+				var folder:String = backend.ModRoots.rootPath(i) + fileToFind;
+				if(FileSystem.exists(folder) && !foldersToCheck.contains(folder)) foldersToCheck.push(folder);
+			}
 		}
 		#end
 
@@ -970,6 +976,9 @@ class Paths
 	// Clear atlas cache on mod/state change to avoid stale frames across mods.
 	public static function clearAtlasFramesCache():Void {
 		atlasFramesCache = [];
+		// Cached alphabet frame indices are keyed by atlas; a different mod can ship a
+		// different alphabet.png, so the indices must not survive the switch.
+		Alphabet.clearAnimCache();
 	}
 
 	/**
@@ -1178,9 +1187,12 @@ class Paths
 			var file:String = mods(mod + '/fonts/' + key);
 			if(FileSystem.exists(file)) return file;
 		}
-		// 3. Check root mods/
-		var file:String = mods('fonts/' + key);
-		if(FileSystem.exists(file)) return file;
+		// 3. Check the root-level assets of every mod root
+		for (i in 0...backend.ModRoots.rootCount())
+		{
+			var file:String = backend.ModRoots.rootPath(i) + 'fonts/' + key;
+			if(FileSystem.exists(file)) return file;
+		}
 		#end
 
 		// FontRegistry only steps in when the file is missing from the working
@@ -1219,8 +1231,11 @@ class Paths
 		{
 			if(FileSystem.exists(mods(mod + '/' + key))) return true;
 		}
-		// 3. Check root mods/
-		if(FileSystem.exists(mods(key))) return true;
+		// 3. Check the root-level assets of every mod root
+		for (i in 0...backend.ModRoots.rootCount())
+		{
+			if(FileSystem.exists(backend.ModRoots.rootPath(i) + key)) return true;
+		}
 		#end
 
 		if(OpenFlAssets.exists(getPath(key, type))) {
@@ -1478,8 +1493,14 @@ class Paths
 	}
 
 	#if MODS_ALLOWED
-	inline static public function mods(key:String = '') {
-		return Sys.getCwd() + 'mods/' + key;
+	/**
+	 * Absolute path inside a mod folder. Mod folders may live in any of the player's mod
+	 * roots (see backend.ModRoots): the first path segment is resolved to the root that
+	 * actually contains that folder, so every existing `mods(folder + '/...')` call site
+	 * keeps working without knowing where the folder lives.
+	 */
+	static public function mods(key:String = '') {
+		return backend.ModRoots.expandKey(key);
 	}
 
 	inline static public function modsFont(key:String) {
@@ -1546,8 +1567,26 @@ class Paths
 			}
 		}
 
-		// 3. Fall back to root mods/ (lowest priority)
-		return Sys.getCwd() + 'mods/' + key;
+		// 3. Root-level assets of every mod root (local mods/ first, then the player's
+		//    extra folders). A root can be a "root mod" that keeps images/, data/, songs/
+		//    directly inside it instead of inside a mod folder.
+		//    When the active mod lives in an extra root, that root is searched first, so a
+		//    mod never borrows another install's root-level file that happens to share a name.
+		var rootCount:Int = backend.ModRoots.rootCount();
+		var preferred:Int = -1;
+		if (currentModDirectory != null && currentModDirectory.length > 0)
+			preferred = backend.ModRoots.rootForFolder(currentModDirectory);
+		for (k in 0...rootCount)
+		{
+			var i:Int = (preferred > 0) ? (k == 0 ? preferred : (k <= preferred ? k - 1 : k)) : k;
+			var fileToCheck:String = backend.ModRoots.rootPath(i) + key;
+			if(FileSystem.exists(fileToCheck)) {
+				return fileToCheck;
+			}
+		}
+
+		// 4. Fall back to the local mods/ path (lowest priority)
+		return backend.ModRoots.rootPath(0) + key;
 	}
 
 	public static var globalMods:Array<String> = [];
@@ -1600,18 +1639,17 @@ class Paths
 		return globalMods;
 	}
 
+	/**
+	 * Every mod folder the engine can use: the local mods/ folder first, then the player's
+	 * extra roots. A folder name that exists in several roots yields one key per copy
+	 * ("Foo", "Foo [2]", ...), so the copies stay independent (see backend.ModRoots).
+	 */
 	static public function getModDirectories():Array<String> {
-		var list:Array<String> = [];
-		var modsFolder:String = mods();
-		if(FileSystem.exists(modsFolder)) {
-			for (folder in FileSystem.readDirectory(modsFolder)) {
-				var path = haxe.io.Path.join([modsFolder, folder]);
-				if (sys.FileSystem.isDirectory(path) && !ignoreModFolders.contains(folder) && !list.contains(folder)) {
-					list.push(folder);
-				}
-			}
-		}
-		return list;
+		#if MODS_ALLOWED
+		return backend.ModRoots.getFolders();
+		#else
+		return [];
+		#end
 	}
 	#end
 

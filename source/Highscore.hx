@@ -205,28 +205,26 @@ class Highscore
     public static function getScore(song:String, diff:Int):haxe.Int64
     {
         var daSong:String = formatSong(song, diff);
-        if (!songScores.exists(daSong))
-            setScore(daSong, 0);
-
-        return songScores.get(daSong);
+        // Read-only: the old version wrote a 0 score through setScore() (which serialises
+        // every score and flushes the save file) for every song that had none. Freeplay
+        // asks for the selected song's score on each cursor move, so browsing an unseen
+        // list cost one full save write per step.
+        var value = songScores.get(daSong);
+        return value == null ? haxe.Int64.ofInt(0) : value;
     }
 
     public static function getRating(song:String, diff:Int):Float
     {
         var daSong:String = formatSong(song, diff);
-        if (!songRating.exists(daSong))
-            setRating(daSong, 0);
-
-        return songRating.get(daSong);
+        var value = songRating.get(daSong);
+        return value == null ? 0.0 : value;
     }
 
     public static function getWeekScore(week:String, diff:Int):haxe.Int64
     {
         var daWeek:String = formatSong(week, diff);
-        if (!weekScores.exists(daWeek))
-            setWeekScore(daWeek, 0);
-
-        return weekScores.get(daWeek);
+        var value = weekScores.get(daWeek);
+        return value == null ? haxe.Int64.ofInt(0) : value;
     }
 
     public static function load():Void
@@ -246,10 +244,8 @@ class Highscore
     public static function getSicks(song:String, diff:Int):haxe.Int64
     {
         var daSong:String = formatSong(song, diff);
-        if (!songSicks.exists(daSong))
-            setSicks(daSong, 0);
-
-        return songSicks.get(daSong);
+        var value = songSicks.get(daSong);
+        return value == null ? haxe.Int64.ofInt(0) : value;
     }
 
     public static function setSicks(song:String, sicks:haxe.Int64):Void
@@ -262,10 +258,8 @@ class Highscore
     public static function getGoods(song:String, diff:Int):haxe.Int64
     {
         var daSong:String = formatSong(song, diff);
-        if (!songGoods.exists(daSong))
-            setGoods(daSong, 0);
-
-        return songGoods.get(daSong);
+        var value = songGoods.get(daSong);
+        return value == null ? haxe.Int64.ofInt(0) : value;
     }
 
     public static function setGoods(song:String, goods:haxe.Int64):Void
@@ -278,10 +272,8 @@ class Highscore
     public static function getBads(song:String, diff:Int):haxe.Int64
     {
         var daSong:String = formatSong(song, diff);
-        if (!songBads.exists(daSong))
-            setBads(daSong, 0);
-
-        return songBads.get(daSong);
+        var value = songBads.get(daSong);
+        return value == null ? haxe.Int64.ofInt(0) : value;
     }
 
     public static function setBads(song:String, bads:haxe.Int64):Void
@@ -294,10 +286,8 @@ class Highscore
     public static function getShits(song:String, diff:Int):haxe.Int64
     {
         var daSong:String = formatSong(song, diff);
-        if (!songShits.exists(daSong))
-            setShits(daSong, 0);
-
-        return songShits.get(daSong);
+        var value = songShits.get(daSong);
+        return value == null ? haxe.Int64.ofInt(0) : value;
     }
 
     public static function setShits(song:String, shits:haxe.Int64):Void
@@ -310,10 +300,8 @@ class Highscore
     public static function getMisses(song:String, diff:Int):haxe.Int64
     {
         var daSong:String = formatSong(song, diff);
-        if (!songMisses.exists(daSong))
-            setMisses(daSong, 0);
-
-        return songMisses.get(daSong);
+        var value = songMisses.get(daSong);
+        return value == null ? haxe.Int64.ofInt(0) : value;
     }
 
     public static function setMisses(song:String, misses:haxe.Int64):Void
@@ -326,10 +314,8 @@ class Highscore
     public static function getMaxCombo(song:String, diff:Int):haxe.Int64
     {
         var daSong:String = formatSong(song, diff);
-        if (!songMaxCombo.exists(daSong))
-            setMaxCombo(daSong, 0);
-
-        return songMaxCombo.get(daSong);
+        var value = songMaxCombo.get(daSong);
+        return value == null ? haxe.Int64.ofInt(0) : value;
     }
 
     public static function setMaxCombo(song:String, maxCombo:haxe.Int64):Void

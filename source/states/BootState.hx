@@ -266,6 +266,11 @@ class BootState extends MusicBeatState
 		#if sys
 		SUtil.applyStorageDirectory();
 		#end
+		#if MODS_ALLOWED
+		// The player's extra mod folders must be known before any asset lookup: week
+		// scanning, mod lists and Paths.mods() all resolve folder names through this list.
+		backend.ModRoots.ensureLoaded();
+		#end
 
 		// Fixed timestep off while the jingle and the choreography need to stay locked
 		// together (same reasoning as flixel's own FlxSplash).
@@ -1218,6 +1223,22 @@ class BootState extends MusicBeatState
 		// Dev-only chart-load probe (see ChartLoadProbe): when SEIUN_CHART_PROBE is set, boot
 		// straight into a PlayState for that chart instead of the title screen.
 		if (ChartLoadProbe.tryAutoStart()) return;
+		if (FreeplayProbe.tryAutoStart()) return;
+
+		#if sys
+		// Dev-only UI probe: SEIUN_UI_PROBE=mods boots straight into the mods menu so a
+		// layout change can be checked without clicking through the menus.
+		try
+		{
+			var uiProbe:String = Sys.getEnv('SEIUN_UI_PROBE');
+			if (uiProbe == 'mods' || uiProbe == 'roots' || uiProbe == 'roots_browse')
+			{
+				FlxG.switchState(new states.ModsMenuState());
+				return;
+			}
+		}
+		catch (e:Dynamic) {}
+		#end
 
 		if (TestBuildNoticeState.shouldShow())
 		{

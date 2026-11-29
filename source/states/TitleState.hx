@@ -541,12 +541,12 @@ class TitleState extends MusicBeatState
 
 		titleText = new FlxSprite(titleJSON.startx, titleJSON.starty);
 		#if (desktop && MODS_ALLOWED)
-		var path = "mods/" + Paths.currentModDirectory + "/images/titleEnter.png";
+		// modFolders() resolves the active mod's own folder first and understands the
+		// player's extra mod roots (the old "mods/<folder>/..." literal only worked for
+		// the local root and broke for duplicated folder names).
+		var path:String = Paths.modFolders('images/titleEnter.png');
 		if (!FileSystem.exists(path)){
-			path = "mods/images/titleEnter.png";
-		}
-		if (!FileSystem.exists(path)){
-			path = "assets/images/titleEnter.png";
+			path = 'assets/images/titleEnter.png';
 		}
 		titleText.frames = FlxAtlasFrames.fromSparrow(BitmapData.fromFile(path),File.getContent(StringTools.replace(path,".png",".xml")));
 		#else
