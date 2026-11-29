@@ -2020,6 +2020,15 @@ class PlayState extends MusicBeatState
 		}
 		#end
 
+		#if desktop
+		// Preallocate the recorder's frame ring while the loading screen is still
+		// the last presented frame. Doing that allocation at the countdown instead
+		// is a visible dip (the ring is hundreds of MB at 1080p), even when it
+		// happens on the setup thread, because the GC stall is process-wide.
+		if (ClientPrefs.data.renderOnSongStart && !ClientPrefs.data.previewRender)
+			backend.FFMpeg.prewarm();
+		#end
+
 		var daSong:String = Paths.formatToSongPath(curSong);
 		if (isStoryMode && !seenCutscene)
 		{
@@ -2752,8 +2761,18 @@ class PlayState extends MusicBeatState
 	var _renderCapture:Void->Void = null;
 	#end
 
-	/** Starts capturing the song into a video file. See backend.FFMpeg. */
-	public function startVideoRender():Void
+	/**
+	 * Starts capturing the song into a video file. See backend.FFMpeg.
+	 *
+	 * The call itself is cheap: backend.FFMpeg.start() spawns ffmpeg and
+	 * allocates the frame ring on its own thread, so this can be called from the
+	 * countdown without stalling the first frames of the song.
+	 *
+	 * @param playCue play the menu confirm sound as "recording started" feedback;
+	 *                the automatic start passes false so the countdown keeps only
+	 *                its own sounds.
+	 */
+	public function startVideoRender(playCue:Bool = true):Void
 	{
 		#if desktop
 		if (backend.FFMpeg.isRendering())
@@ -2785,7 +2804,27 @@ class PlayState extends MusicBeatState
 		backend.RenderIndicator.setText(ClientPrefs.data.previewRender ? 'PREVIEW' : 'REC');
 
 		// This engine has no sfxVolume pref; menu call sites use a literal 0.7.
-		FlxG.sound.play(Paths.sound('confirmMenu'), 0.7);
+		if (playCue)
+			FlxG.sound.play(Paths.sound('confirmMenu'), 0.7);
+		#end
+	}
+
+	/**
+	 * Automatic render for "Render on Song Start": it starts together with the
+	 * countdown, not when the song itself begins. The recorder sets itself up on
+	 * a background thread while the countdown runs, so neither the countdown nor
+	 * the first note stalls on ffmpeg; the muxed soundtrack is delayed by the
+	 * countdown length instead of starting under the "READY" screen.
+	 *
+	 * Songs that bypass the normal countdown (skipCountdown / startOnTime) are
+	 * covered by the same call in startSong(), which is a no-op once a render is
+	 * already preparing.
+	 */
+	function startAutoVideoRender():Void
+	{
+		#if desktop
+		if (ClientPrefs.data.renderOnSongStart)
+			startVideoRender(false);
 		#end
 	}
 
@@ -3363,8 +3402,18 @@ class PlayState extends MusicBeatState
 			else if (skipCountdown)
 			{
 				setSongTime(0);
+				// No countdown frames: start here so the recorder is already
+				// running when the first note arrives (startSong() no longer has
+				// to do the expensive part).
+				startAutoVideoRender();
 				return;
 			}
+
+			// Auto render starts WITH the countdown instead of after it. The
+			// recorder spawns ffmpeg and allocates its buffers on a background
+			// thread during READY / SET / GO, so the song's first frame is never
+			// stalled; the soundtrack is delayed by the countdown length.
+			startAutoVideoRender();
 
 			startTimer = new FlxTimer().start(Conductor.crochet / 1000 / playbackRate, function(tmr:FlxTimer)
 			{
@@ -4038,10 +4087,10 @@ class PlayState extends MusicBeatState
 		}
 		startOnTime = 0;
 
-		// Auto render: with the option on, recording starts with the song itself
-		// and needs no hotkey. Starting HERE rather than in create() is what makes
-		// the muxed audio exact - Conductor.songPosition is 0 and the music is at
-		// file position 0, so video t=0 and audio t=0 are the same instant.
+		// Auto render: the normal countdown path already started it in
+		// startCountdown(), so this call is the fallback for songs that skip the
+		// countdown or begin at an offset (skipCountdown / startOnTime). It is a
+		// no-op while a render is preparing or running.
 		#if desktop
 		if (ClientPrefs.data.renderOnSongStart)
 			startVideoRender();

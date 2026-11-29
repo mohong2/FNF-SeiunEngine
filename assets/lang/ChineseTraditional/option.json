@@ -438,7 +438,7 @@
     "option.renderAudio": "渲染音訊",
     "option.renderAudio.desc": "把歌曲的 Inst / Voices 音軌混入渲染出的影片。\n找不到音訊檔案時（例如歌曲只存在於打包資源裡）影片將沒有聲音。",
     "option.renderOnSongStart": "進歌自動錄製",
-    "option.renderOnSongStart.desc": "開啟後，歌曲一開始就自動開始錄製，不需要任何快捷鍵。\n歌曲結束或離開歌曲時會自動停止。\n成品輸出到遊戲目錄下的 render_video 資料夾。",
+    "option.renderOnSongStart.desc": "開啟後，進入歌曲（倒數開始）就自動開始錄製，而不是等倒數結束。\n錄製器在背景完成初始化，不會因此卡頓。\n歌曲結束或離開歌曲時會自動停止。\n成品輸出到遊戲目錄下的 render_video 資料夾。",
 
     "option.showHitMs": "打擊誤差（ms）",
     "option.showHitMs.desc": "取消勾選後，每次判定時彈出的\"+12.3ms\" / \"Miss\" 誤差文字會被隱藏。\n它同時受「隱藏 HUD」控制，HUD 關閉時本來就不會顯示。",

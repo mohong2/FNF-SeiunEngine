@@ -440,7 +440,7 @@
     "option.renderAudio": "Render Audio",
     "option.renderAudio.desc": "Mixes the song's Inst / Voices tracks into the rendered video.\nWhen no audio file can be found (an embedded-only song, for example) the video\nwill have no sound.",
     "option.renderOnSongStart": "Render on Song Start",
-    "option.renderOnSongStart.desc": "When on, recording starts automatically the moment a song starts - no hotkey.\nIt stops by itself when the song ends, or when you leave the song.\nOutput goes to the render_video folder next to the game.",
+    "option.renderOnSongStart.desc": "When on, recording starts as soon as you enter a song - at the countdown, not after it.\nThe recorder sets itself up in the background, so the song never stutters for it.\nIt stops by itself when the song ends, or when you leave the song.\nOutput goes to the render_video folder next to the game.",
 
     "option.showHitMs": "Hit Timing (ms)",
     "option.showHitMs.desc": "If unchecked, the \"+12.3ms\" / \"Miss\" timing readout that pops up on every hit is hidden.\nIt follows Hide HUD as well, so it is already hidden while the HUD is off.",

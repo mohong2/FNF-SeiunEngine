@@ -3,7 +3,7 @@
 		"nameKey": "option.renderOnSongStart",
 		"defaultName": "Render on Song Start",
 		"descKey": "option.renderOnSongStart.desc",
-		"defaultDesc": "When on, recording starts automatically the moment a song starts - no hotkey.\nIt stops by itself when the song ends or you leave the song.\nOutput goes to the render_video folder next to the game.",
+		"defaultDesc": "When on, recording starts as soon as you enter a song - at the countdown, not after it.\nThe recorder sets itself up in the background, so the song never stutters for it.\nIt stops by itself when the song ends or you leave the song.\nOutput goes to the render_video folder next to the game.",
 		"variable": "renderOnSongStart",
 		"type": "bool",
 		"defaultValue": false,

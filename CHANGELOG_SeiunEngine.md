@@ -740,6 +740,7 @@
 - 模组文件夹界面完整支持鼠标 / 触屏（每一行、添加、浏览、删除、关闭都能点按）。安卓新增内置目录浏览器，并且必须授予存储权限；未授权时显示 `GRANT ACCESS` 并拒绝添加。
 - 修复 Freeplay 选中行的高亮 / 放大不跟随光标（只有第一行一直亮）以及选中行左侧的 `>` 指示箭头消失的问题。
 - Freeplay 进入速度：只创建屏幕窗口内的歌曲行（滚动时回收，换过滤也一样），解析后的周目 JSON 按「大小 + 修改时间」缓存，读取分数不再触发整份存档写盘。实测 61 个模组目录 / 220 首歌：进入 Freeplay 的创建耗时 ~1.2 s → ~0.11 s，连续翻页 606 次 ~4.7 s → ~1.0 s；再挂一个根目录（113 个目录 / 293 首）时约 0.13 s。
+- **「进歌自动录制」改为倒计时开始**：开启后，进入歌曲（倒计时一开始）就启动录制，而不是等倒计时结束。ffmpeg 定位、进程启动、环形缓冲分配全部移到后台线程（原先在主线程同步执行，Windows 上仅 `where ffmpeg` 一次就要约 90 ms），开歌那一帧不再冻结。倒计时会录入视频，混流音轨用 `-itsoffset` 按倒计时长度整体后移，歌曲开口仍与画面精确对齐。
 
 ---
 
@@ -1100,6 +1101,7 @@ Bundled regression harness (temp/touch-fix-test/TouchFixTest.hx): replicates the
 - PlayState key-check now uses pre-allocated buffers with reentrancy guards — no more per-frame array allocations on Android.
 - Fixed PsychUIDropDownMenu positioning under wheel / re-parenting, plus a pile of small editor, pause-menu and LoadingState fixes.
 - New settings: Turbo Mode, Note RGB Shader.
+- **Render on Song Start now begins with the countdown**: enabling it starts recording as soon as the song is entered instead of after the countdown, and all of the setup cost (ffmpeg lookup, process spawn, ring allocation) moved to a background thread. It used to run synchronously on the main thread — a single `where ffmpeg` costs ~90 ms on Windows — which froze the first frame of the song. The countdown is included in the video; the muxed soundtrack is delayed with `-itsoffset` so the song still starts exactly on its frame.
 
 #### GitHub Update Check Rework (fix too)
 

@@ -30,6 +30,12 @@ import flixel.FlxG;
  *
  * 每帧读回画面不分配任何东西（见 readWindowPixels）：关掉 GC 内存也不会涨。
  * 我要泄露你们所有的内存
+ *
+ * 初始化（找 ffmpeg、起进程、分配环形缓冲）全部在 setupRender 线程上做，主线程只发一个请求
+ * 就回去继续画。以前这些事在开歌那一帧同步做（Windows 上 where 约 90 ms、起进程约 30 ms、
+ * 分配 200+ MB 环形缓冲），那一帧的冻结就是开歌卡顿的来源。
+ * 因此录制可以从倒计时开始就打开：视频 t=0 锚在请求时的 Conductor.songPosition（倒计时里是负数），
+ * 音频用 -itsoffset 把整条音轨往后推同样的长度，歌开口时仍然逐帧对齐。
  */
 @:access(lime._internal.backend.native.NativeCFFI)
 class FFMpeg
@@ -78,11 +84,39 @@ class FFMpeg
 	var rowTemp:Bytes = null;
 	/** Capture rate == encoder -r == the loop's pinned rate, in frames per second. */
 	var fps:Int = 60;
+	/**
+	 * How many frames one draw may synthesize while the render is still catching
+	 * up with its own setup latency (see captureFrame).
+	 */
+	static final STARTUP_CATCHUP_FRAMES:Int = 4;
+	/** True until the initial post-setup backlog has been filled in. */
+	var startupCatchup:Bool = false;
 	/** Song time at which the render started, used to seek the audio inputs. */
 	var startOffsetMs:Float = 0;
 
 	var process:sys.io.Process = null;
+	/** True from the moment start() is accepted until stop(); read by the main thread. */
 	var active:Bool = false;
+	/**
+	 * True once the setup thread has published the encoder, the scratch buffers
+	 * and the writer. captureFrame() does nothing before this, so a draw that
+	 * happens while ffmpeg is still starting is never stalled by it.
+	 */
+	var ready:Bool = false;
+	/** True while setupRender() is still running; stop() waits for it. */
+	var preparing:Bool = false;
+	/** Guards preparing/ready/process publication between the setup and main threads. */
+	var stateMutex:Mutex = null;
+	/** Set by the setup thread when it fell back to preview; applied on the main thread. */
+	var applyPreviewFallback:Bool = false;
+	/** The setup thread itself, kept so it is not collected while it runs. */
+	var setupThread:Thread = null;
+
+	// ── preallocated ring (see prewarm) ──────────────────────────────────────
+	/** Ring buffers allocated during PlayState.create(), waiting for start(). */
+	var preparedFrames:Array<Bytes> = null;
+	var preparedWidth:Int = 0;
+	var preparedHeight:Int = 0;
 
 	// ── writer thread ────────────────────────────────────────────────────────
 	var writer:Thread = null;
@@ -157,6 +191,57 @@ class FFMpeg
 		return instance != null && instance.active;
 	}
 
+	/**
+	 * Allocates the frame ring ahead of time on the game thread.
+	 *
+	 * The ring is the single largest allocation a render makes (renderBufferFrames
+	 * x width x height x 4 bytes - 475 MB at 1080p with the default 60 frames).
+	 * Allocating it on the setup thread during the countdown was measured to cost
+	 * ~1.7 s at ~30 fps: the hxcpp GC does not absorb a 475 MB burst for free,
+	 * and the game thread ends up waiting on it. PlayState calls this while the
+	 * loading screen is still up, so that burst is paid before the playfield is
+	 * visible for the first time.
+	 */
+	public static function prewarm():Void
+	{
+		init();
+		instance.prepareBuffers();
+	}
+
+	/** Fills preparedFrames for the current window's size and ring setting. */
+	function prepareBuffers():Void
+	{
+		if (active || ClientPrefs.data.previewRender)
+			return;
+
+		window = (FlxG.stage != null && FlxG.stage.window != null) ? FlxG.stage.window : null;
+		final w:Int = (window != null) ? window.width : 0;
+		final h:Int = (window != null) ? window.height : 0;
+		if (w <= 0 || h <= 0)
+			return;
+
+		final ringSize:Int = Std.int(Math.max(2, ClientPrefs.data.renderBufferFrames));
+		if (preparedFrames != null && preparedWidth == w && preparedHeight == h && preparedFrames.length == ringSize)
+			return;
+
+		// Never hold two rings at once if the window/setting changed.
+		preparedFrames = null;
+		final list:Array<Bytes> = [];
+		for (i in 0...ringSize)
+			list.push(Bytes.alloc(w * h * 4));
+		preparedFrames = list;
+		preparedWidth = w;
+		preparedHeight = h;
+	}
+
+	/** Drops the preallocated ring; used by stop() when no render took it. */
+	function releasePrepared():Void
+	{
+		preparedFrames = null;
+		preparedWidth = 0;
+		preparedHeight = 0;
+	}
+
 	/** The framerate this render captures and encodes at, straight from the option. */
 	public static function resolveFps():Int
 	{
@@ -164,16 +249,26 @@ class FFMpeg
 	}
 
 	/**
-	 * Starts a render. Returns false when the window cannot be captured. When
-	 * ffmpeg is missing, preview mode is turned on and wentPreview explains why.
+	 * Starts a render. Returns false when the window cannot be captured or a
+	 * previous setup is still winding down. When ffmpeg is missing, preview mode
+	 * is turned on and wentPreview explains why.
+	 *
+	 * This call is deliberately non-blocking: ffmpeg is located, spawned, the
+	 * frame ring is allocated and the writer thread is created on the setup
+	 * thread. The main thread only publishes the request and returns to the
+	 * countdown, so starting a render at the top of a song cannot stall it.
 	 */
 	public function start(songName:String, ?preview:Bool):Bool
 	{
-		if (active)
-			return true;
+		// "preparing" without "active" means a previous stop() gave up waiting
+		// for an abnormally slow setup thread; never overlap two setups.
+		if (active || preparing)
+			return active;
 
+		final requestStarted:Float = haxe.Timer.stamp();
 		final wantsPreview:Bool = (preview != null) ? preview : ClientPrefs.data.previewRender;
 		wentPreview = null;
+		applyPreviewFallback = false;
 
 		window = (FlxG.stage != null && FlxG.stage.window != null) ? FlxG.stage.window : null;
 		if (window == null)
@@ -186,47 +281,15 @@ class FFMpeg
 
 		// Capture size must match the encoded size exactly.
 		buffer = new Rectangle(0, 0, width, height);
-		// The read-back scratch, twice per render and never per frame: one full frame buffer and
-		// one row for the vertical flip. See the class doc (zero allocation per captured frame).
-		capture = Bytes.alloc(width * height * 4);
-		rowTemp = Bytes.alloc(width * 4);
 		fps = resolveFps();
 		// The song clock is the origin of the video timeline (see captureFrame),
 		// and the audio is seeked to the same instant so a render started in the
-		// middle of a song still lines up.
+		// middle of a song still lines up. During the countdown songPosition is
+		// negative (the music is still paused at 0), which is exactly the signal
+		// buildArguments uses to DELAY the soundtrack by the countdown length
+		// instead of seeking it.
 		songStartMs = Conductor.songPosition;
-		startOffsetMs = (FlxG.sound.music != null) ? FlxG.sound.music.time : songStartMs;
-
-		if (!wantsPreview)
-		{
-			final exe:String = #if windows 'ffmpeg.exe' #else 'ffmpeg' #end;
-			if (!resolveFFmpeg(exe))
-			{
-				trace('"$exe" was not found, turning on preview mode...');
-				ClientPrefs.data.previewRender = true;
-				wentPreview = exe + ' was not found';
-				// Fall through: still run the frame loop so a preview render is
-				// a faithful rehearsal, just without writing anything.
-			}
-		}
-
-		final writing:Bool = !ClientPrefs.data.previewRender;
-		prepareOutputPath(songName, writing);
-
-		if (writing)
-		{
-			try
-			{
-				process = new sys.io.Process('ffmpeg', buildArguments(songName));
-			}
-			catch (e:Dynamic)
-			{
-				trace('FFMpeg: failed to start ffmpeg: ' + Std.string(e));
-				ClientPrefs.data.previewRender = true;
-				wentPreview = 'ffmpeg failed to start: ' + Std.string(e);
-				process = null;
-			}
-		}
+		startOffsetMs = (songStartMs >= 0 && FlxG.sound.music != null) ? FlxG.sound.music.time : songStartMs;
 
 		framesCaptured = 0;
 		framesDropped = 0;
@@ -236,21 +299,188 @@ class FFMpeg
 		writePos = 0;
 		writerBusy = false;
 		writerDone = false;
+		audioPaths = [];
+		fileName = '';
+		fileExts = '.mp4';
 		stderrLog = new StringBuf();
 		mutex = new Mutex();
 		errMutex = new Mutex();
+		if (stateMutex == null)
+			stateMutex = new Mutex();
 
 		applyRenderLoopState();
 
-		// "active" must be true BEFORE the writer starts. The writer treats
-		// !active as "the render is over, stop", so starting it while active is
-		// still false lets it exit on its very first pass - before a single
-		// frame is queued - and then nothing is ever written.
+		// Nothing below blocks. "active" must be true BEFORE the writer starts:
+		// the writer treats !active as "the render is over, stop", so starting it
+		// while active is still false makes it exit before a single frame.
 		active = true;
+		ready = false;
+		preparing = true;
+		startupCatchup = true;
 		startedAt = haxe.Timer.stamp();
-		startWriter();
+
+		final song:String = (songName == null) ? '' : songName;
+		setupThread = Thread.create(function() setupRender(song, wantsPreview));
+
+		// Everything expensive is on the setup thread now. Keeping this line in
+		// the log makes "did starting the recorder hitch?" answerable from a
+		// player's own log instead of guesswork.
+		final requestMs:Float = (haxe.Timer.stamp() - requestStarted) * 1000;
+		trace('FFMpeg: render requested in ' + (Math.round(requestMs * 10) / 10) + ' ms, anchor='
+			+ Math.round(songStartMs) + ' ms (setup runs in the background)');
 
 		return true;
+	}
+
+	/**
+	 * Everything in start() that costs real time: locate ffmpeg, prepare the
+	 * output path, spawn the encoder, allocate the capture scratch and the ring,
+	 * then start the writer. Runs on its own thread; the main thread publishes
+	 * the result by flipping "ready" and leaves "preparing" for stop().
+	 */
+	function setupRender(songName:String, wantsPreview:Bool):Void
+	{
+		var proc:sys.io.Process = null;
+		var writing:Bool = false;
+		var newCapture:Bytes = null;
+		var newRow:Bytes = null;
+		var newFrames:Array<Bytes> = null;
+
+		try
+		{
+			if (!wantsPreview)
+			{
+				final exe:String = #if windows 'ffmpeg.exe' #else 'ffmpeg' #end;
+				if (!findFFmpeg(exe))
+				{
+					trace('"$exe" was not found, turning on preview mode...');
+					wentPreview = exe + ' was not found';
+					// Fall through: still run the frame loop so a preview render
+					// is a faithful rehearsal, just without writing anything.
+				}
+				else
+				{
+					prepareOutputPath(songName, true);
+					try
+					{
+						proc = new sys.io.Process(exe, buildArguments(songName));
+						writing = true;
+					}
+					catch (e:Dynamic)
+					{
+						trace('FFMpeg: failed to start ffmpeg: ' + Std.string(e));
+						wentPreview = 'ffmpeg failed to start: ' + Std.string(e);
+						proc = null;
+					}
+				}
+			}
+
+			if (!writing)
+			{
+				prepareOutputPath(songName, false);
+				// ClientPrefs belongs to the main thread: captureFrame() applies
+				// the fallback on its next run.
+				applyPreviewFallback = !wantsPreview;
+			}
+
+			// The read-back scratch, twice per render and never per frame: one
+			// full frame buffer and one row for the vertical flip. See the class
+			// doc (zero allocation per captured frame).
+			newCapture = Bytes.alloc(width * height * 4);
+			newRow = Bytes.alloc(width * 4);
+
+			if (writing)
+			{
+				final ringSize:Int = Std.int(Math.max(2, ClientPrefs.data.renderBufferFrames));
+				if (preparedFrames != null && preparedWidth == width && preparedHeight == height
+					&& preparedFrames.length == ringSize)
+				{
+					// Take ownership of the ring PlayState preallocated while the
+					// loading screen was up (see prewarm).
+					newFrames = preparedFrames;
+					preparedFrames = null;
+				}
+				else
+				{
+					preparedFrames = null; // wrong size: drop it off the main thread
+					newFrames = [];
+					for (i in 0...ringSize)
+						newFrames.push(Bytes.alloc(width * height * 4));
+				}
+			}
+			else
+			{
+				// Preview needs no ring; release the preallocated one on this
+				// thread so the game thread never pays for the free.
+				preparedFrames = null;
+			}
+
+			stateMutex.acquire();
+			final cancelled:Bool = !active;
+			if (!cancelled)
+			{
+				capture = newCapture;
+				rowTemp = newRow;
+				if (writing)
+				{
+					frames = newFrames;
+					process = proc;
+				}
+			}
+			stateMutex.release();
+
+			if (cancelled)
+			{
+				// The player left while we were setting up. stop() waited for
+				// this thread and could not see the process yet, so it is ours.
+				killProcess(proc);
+			}
+			else
+			{
+				if (writing)
+					startWriter(proc);
+
+				stateMutex.acquire();
+				ready = active;
+				stateMutex.release();
+			}
+		}
+		catch (e:Dynamic)
+		{
+			trace('FFMpeg: setup failed: ' + Std.string(e));
+			killProcess(proc);
+			applyPreviewFallback = !wantsPreview;
+
+			// The render itself stays active so stop() still restores the loop
+			// state, but it is never made ready: captureFrame() must not enqueue
+			// into a half-built writer. Keep the ring when a writer thread was
+			// already started - it still releases its semaphore on the way out.
+			stateMutex.acquire();
+			if (process == proc)
+				process = null;
+			capture = null;
+			rowTemp = null;
+			if (writer == null)
+			{
+				frames = null;
+				slots = null;
+			}
+			ready = false;
+			stateMutex.release();
+		}
+
+		if (ready)
+		{
+			final setupMs:Float = (haxe.Timer.stamp() - startedAt) * 1000;
+			trace('FFMpeg: setup ready in ' + (Math.round(setupMs * 10) / 10) + ' ms -> '
+				+ (fileName.length > 0 ? fileName + fileExts : '(preview)'));
+		}
+
+		// Haxe has no finally: every exit path above ends here, so stop() can
+		// stop waiting for this thread.
+		stateMutex.acquire();
+		preparing = false;
+		stateMutex.release();
 	}
 
 	/**
@@ -260,8 +490,23 @@ class FFMpeg
 	 */
 	public function captureFrame():Void
 	{
-		if (!active || window == null || buffer == null)
+		// "ready" is false while the setup thread is still spawning ffmpeg or
+		// allocating the ring. Returning here (instead of waiting) is what keeps
+		// the game threads smooth; the frames the setup cost are caught up from
+		// the song clock below when the next ready draw arrives.
+		if (!active || !ready || window == null || buffer == null)
 			return;
+
+		if (applyPreviewFallback)
+		{
+			// ffmpeg was unavailable. The setup thread must not touch ClientPrefs,
+			// so the main thread turns preview mode on here, exactly once.
+			applyPreviewFallback = false;
+			ClientPrefs.data.previewRender = true;
+			RenderIndicator.setText('PREVIEW');
+			if (wentPreview != null)
+				trace('FFMpeg: ' + wentPreview + '; preview render is on.');
+		}
 
 		// The video timeline IS the song timeline. Deriving the frame count from
 		// the song clock rather than from a step counter is what makes pausing
@@ -273,6 +518,19 @@ class FFMpeg
 		var need:Int = target - framesProduced;
 		if (need <= 0)
 			return; // paused, or a present-only tick
+
+		// Setup latency is caught up from the song clock: the first ready draw
+		// may owe several frames. Emit only a few per draw, otherwise a slow
+		// ffmpeg spawn turns its own latency into one multi-hundred-millisecond
+		// memcpy burst on the game thread - the very hitch this design removes.
+		// Real seeks later in the song keep the old burst path below.
+		if (startupCatchup)
+		{
+			if (need > STARTUP_CATCHUP_FRAMES)
+				need = STARTUP_CATCHUP_FRAMES;
+			else
+				startupCatchup = false;
+		}
 
 		// A seek or a very long stall must not turn one draw into a burst that
 		// takes minutes to write; cap it and account for the rest.
@@ -391,8 +649,37 @@ class FFMpeg
 	public function stop():Void
 	{
 		if (!active)
+		{
+			// Entered, prewarmed, but left before a render took the ring.
+			releasePrepared();
 			return;
+		}
 		active = false;
+		ready = false;
+
+		// A render can be stopped while its setup thread is still spawning
+		// ffmpeg or allocating the ring. Wait for it to finish so this method
+		// owns every resource: the thread must not publish a process that
+		// nobody closes (it kills its own process if it sees active == false).
+		if (stateMutex != null)
+		{
+			var waited:Int = 0;
+			while (true)
+			{
+				stateMutex.acquire();
+				final busy:Bool = preparing;
+				stateMutex.release();
+				if (!busy)
+					break;
+				Sys.sleep(0.002);
+				waited++;
+				if (waited > 2500) // ~5 s; a spawn slower than this is not recoverable here
+				{
+					trace('FFMpeg: setup thread did not finish within 5 s of stop(); abandoning it.');
+					break;
+				}
+			}
+		}
 
 		stopWriter();
 
@@ -450,32 +737,66 @@ class FFMpeg
 		writePos = 0;
 		writer = null;
 		errPump = null;
+		releasePrepared();
 	}
 
 	// ── internals ────────────────────────────────────────────────────────────
 
-	function resolveFFmpeg(exe:String):Bool
+	/**
+	 * Kills and closes a process that this thread owns. Used when setup is
+	 * cancelled or fails, i.e. exactly when stop() cannot see the process yet.
+	 */
+	static function killProcess(proc:sys.io.Process):Void
 	{
-		// An explicit path next to the executable always wins; otherwise rely on
-		// PATH. Note: FileSystem.exists() is relative to the working directory,
-		// while Process() resolves through PATH - these are deliberately
-		// different lookups and only the PATH one is authoritative.
+		if (proc == null)
+			return;
+		try
+		{
+			proc.kill();
+		}
+		catch (e:Dynamic) {}
+		try
+		{
+			proc.close();
+		}
+		catch (e:Dynamic) {}
+	}
+
+	/**
+	 * Locates the ffmpeg executable without spawning a helper process.
+	 *
+	 * The previous implementation ran "where ffmpeg" / "which ffmpeg": measured
+	 * ~90 ms on Windows per call, and since it sat inside the synchronous start()
+	 * it was a major part of the hitch at song start. Scanning PATH with
+	 * FileSystem.exists is ~2 ms and needs no child process.
+	 */
+	static function findFFmpeg(exe:String):Bool
+	{
+		// An explicit path next to the game (or in the working directory) always
+		// wins; otherwise scan PATH the same way CreateProcess/execvp would.
 		if (FileSystem.exists(exe))
 			return true;
 
-		try
+		var path:String = null;
+		try path = Sys.getEnv('PATH') catch (e:Dynamic) {}
+		if (path == null || path.length == 0)
+			return false;
+
+		final sep:String = #if windows ';' #else ':' #end;
+		final dirSep:String = #if windows '\\' #else '/' #end;
+		for (dir in path.split(sep))
 		{
-			final probe = new sys.io.Process(#if windows 'where' #else 'which' #end, [exe]);
-			//我们发现了一大堆棍母
-			final out:String = probe.stdout.readAll().toString();
-			probe.close();
-			return out != null && out.length > 0;
+			var folder:String = StringTools.trim(dir);
+			// Windows PATH entries are sometimes quoted.
+			if (folder.length >= 2 && folder.charAt(0) == '"' && folder.charAt(folder.length - 1) == '"')
+				folder = folder.substring(1, folder.length - 1);
+			if (folder.length == 0)
+				continue;
+
+			if (FileSystem.exists(folder + dirSep + exe))
+				return true;
 		}
-		catch (e:Dynamic)
-		{
-			// No 'where'/'which' (or it failed): assume ffmpeg is reachable via PATH.
-			return true;
-		}
+		return false;
 	}
 
 	function prepareOutputPath(songName:String, writing:Bool):Void
@@ -789,18 +1110,17 @@ class FFMpeg
 		mutex.release();
 	}
 
-	function startWriter():Void
+	/**
+	 * Starts the writer and stderr threads. The ring itself is allocated by
+	 * setupRender() on the setup thread; only the semaphore (one object) is
+	 * created here.
+	 */
+	function startWriter(proc:sys.io.Process):Void
 	{
-		if (process == null)
+		if (proc == null || frames == null)
 			return;
 
-		final ringSize:Int = Std.int(Math.max(2, ClientPrefs.data.renderBufferFrames));
-		frames = [];
-		for (i in 0...ringSize)
-			frames.push(Bytes.alloc(width * height * 4));
-		slots = new Semaphore(ringSize);
-
-		final proc = process;
+		slots = new Semaphore(frames.length);
 		writerDone = false;
 
 		writer = Thread.create(function()
