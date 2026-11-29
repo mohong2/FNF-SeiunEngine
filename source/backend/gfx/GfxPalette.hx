@@ -57,6 +57,8 @@ private typedef PaletteBuild = {
  * Opt out:      FNF_GFX_PALETTE=0
  * Full verify:  FNF_GFX_PALETTE_VERIFY=1
  * Force path:   FNF_GFX_PALETTE_FORCE=1 (bypasses the size floor for tests)
+ * Gameplay:     FNF_GFX_PALETTE_GAMEPLAY=1 (also convert graphics that first
+ *               appear after the countdown; costs ~1 s on a full-frame image)
  */
 class GfxPalette
 {
@@ -88,6 +90,10 @@ class GfxPalette
 	static var queue:Map<FlxGraphic, Bool> = new Map();
 	static var maxAppliesPerFrame:Int = 4;
 
+	/** Skip the palette scan for graphics that appear after the countdown: one
+	 *  2562x1400 event image costs about a second on its first draw. */
+	static var gameplayAllow:Bool = false;
+
 	/** Read the environment switches once. */
 	public static function init():Void
 	{
@@ -103,6 +109,7 @@ class GfxPalette
 			enabledOn = Sys.getEnv('FNF_GFX_PALETTE') != '0';
 			verify = Sys.getEnv('FNF_GFX_PALETTE_VERIFY') == '1';
 			force = Sys.getEnv('FNF_GFX_PALETTE_FORCE') == '1';
+			gameplayAllow = Sys.getEnv('FNF_GFX_PALETTE_GAMEPLAY') == '1';
 			traceEnabled = Sys.getEnv('FNF_GFX_PALETTE_TRACE') == '1' || Sys.getEnv('FNF_GFX_TRACE') == '1';
 			#end
 		}
@@ -124,6 +131,14 @@ class GfxPalette
 	public static function clearQueue():Void
 	{
 		queue = new Map();
+	}
+
+	static function gameplayBlocked():Bool
+	{
+		if (gameplayAllow) return false;
+		var ps = states.PlayState.instance;
+		if (ps == null) return false;
+		return ps.isSongStarted();
 	}
 
 	/**
@@ -208,6 +223,15 @@ class GfxPalette
 	{
 		unqueueGraphic(graphic);
 		if (!isEnabled() || graphic == null || graphic.bitmap == null) return null;
+		if (gameplayBlocked())
+		{
+			// Building a palette for a 2562x1400 event image costs about a second
+			// on the first draw, and a rhythm chart reloads those images all song
+			// long. Keep mid-song graphics RGBA; load-time assets are converted by
+			// commitAll/flushQueue before the countdown starts.
+			lastError = 'during_gameplay';
+			return null;
+		}
 		if (graphic.gfxPalettePlan != null) return cast graphic.gfxPalettePlan;
 
 		var bmp:BitmapData = graphic.bitmap;

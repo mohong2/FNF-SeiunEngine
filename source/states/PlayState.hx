@@ -5716,6 +5716,10 @@ class PlayState extends MusicBeatState
 	var startedCountdown:Bool = false;
 	var canPause:Bool = true;
 
+	/** True once the countdown has started: mid-song asset loads must not run the palette scan. */
+	public function isSongStarted():Bool
+		return startedCountdown;
+
 	override public function update(elapsed:Float)
 	{
 		// With perfMode off the splash budget is unlimited: splashes go back to the stock per-hit
