@@ -7,6 +7,11 @@ on:
         description: 'Numeric build run ID (e.g. 31261975698; leave empty to use the latest Build run)'
         required: false
         type: string
+      alpha:
+        description: 'Publish as an alpha pre-release: tag v<version>-alpha.<run_id>, title "Alpha v<version> (build <run_id>)". Waits for the run and tags its exact commit.'
+        required: false
+        default: false
+        type: boolean
       custom_notes:
         description: 'Optional custom release notes (Markdown). Overrides release-notes/<version>.md; leave empty to use the version file.'
         required: false
@@ -14,6 +19,9 @@ on:
 
 permissions:
   contents: write
+  # Reading a previous Build run (status, commit, artifacts) needs actions: read;
+  # without it gh api / download-artifact answer 403.
+  actions: read
 
 # 中国大陆镜像与加速入口；留空则不生成对应内容
 env:
@@ -45,9 +53,52 @@ jobs:
           echo "RUN_ID=$RUN_ID" >> "$GITHUB_ENV"
           echo "using build run: $RUN_ID"
 
+      - name: Wait for the build run to finish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A dispatch may name a run that is still building: downloading from it would
+          # silently ship only the legs that happened to upload first. Wait here, and
+          # refuse to publish anything short of a successful run.
+          set -uo pipefail
+          STATUS="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq .status)"
+          if [ "$STATUS" != "completed" ]; then
+            echo "build run $RUN_ID is still $STATUS - waiting for it"
+            gh run watch "$RUN_ID" --interval 20 --exit-status || true
+          fi
+          CONCLUSION="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq .conclusion)"
+          COMMIT="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq .head_sha)"
+          echo "BUILD_COMMIT=$COMMIT" >> "$GITHUB_ENV"
+          echo "BUILD_COMMIT_SHORT=$(printf '%s' "$COMMIT" | cut -c1-7)" >> "$GITHUB_ENV"
+          if [ "$CONCLUSION" != "success" ]; then
+            echo "::error::build run $RUN_ID concluded '$CONCLUSION' - refusing to publish"
+            exit 1
+          fi
+          echo "build run $RUN_ID succeeded at $(printf '%s' "$COMMIT" | cut -c1-7)"
+
       - name: Read app version
         run: |
           echo "APP_VERSION=$(sed -n 's/.*<app[^>]*version=\"\([0-9][0-9A-Za-z._-]*\)\".*/\1/p' Project.xml | head -n1)" >> "$GITHUB_ENV"
+
+      - name: Resolve release metadata
+        run: |
+          # Alpha publishes the same artifacts through the same packaging; only the tag,
+          # the title and the prerelease flag differ, so a tester can tell this run's
+          # build apart from the formal v<version> release.
+          if [ "${{ inputs.alpha }}" = "true" ]; then
+            echo "TAG_NAME=v${APP_VERSION}-alpha.${RUN_ID}" >> "$GITHUB_ENV"
+            echo "RELEASE_NAME=Alpha v${APP_VERSION} (build ${RUN_ID})" >> "$GITHUB_ENV"
+            echo "IS_PRERELEASE=true" >> "$GITHUB_ENV"
+            echo "RELEASE_KIND=pre-release" >> "$GITHUB_ENV"
+            echo "TARGET_COMMITISH=${BUILD_COMMIT}" >> "$GITHUB_ENV"
+          else
+            echo "TAG_NAME=v${APP_VERSION}" >> "$GITHUB_ENV"
+            echo "RELEASE_NAME=v${APP_VERSION}" >> "$GITHUB_ENV"
+            echo "IS_PRERELEASE=false" >> "$GITHUB_ENV"
+            echo "RELEASE_KIND=release" >> "$GITHUB_ENV"
+            echo "TARGET_COMMITISH=main" >> "$GITHUB_ENV"
+          fi
+          echo "publishing $TAG_NAME (prerelease=$IS_PRERELEASE)"
 
       - name: Download artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -124,6 +175,16 @@ jobs:
           #   3. generated placeholder (no more dumping the whole CHANGELOG)
           if [ -n "$CUSTOM_NOTES" ]; then
             printf '%s\n' "$CUSTOM_NOTES" > release_body.md
+          elif [ "${{ inputs.alpha }}" = "true" ]; then
+            cat > release_body.md <<'ALPHA_EOF'
+          # Alpha v${{ env.APP_VERSION }} (build ${{ env.RUN_ID }})
+
+          Alpha pre-release of **v${{ env.APP_VERSION }}**, built from `${{ env.BUILD_COMMIT_SHORT }}` on `main`.
+          Same artifacts as the release build; report bugs against this tag.
+
+          > **Pre-release**: not the final v${{ env.APP_VERSION }}. Saves, mods and charts are
+          > read exactly as they are by the release build.
+          ALPHA_EOF
           elif [ -f "release-notes/${APP_VERSION}.md" ]; then
             cp "release-notes/${APP_VERSION}.md" release_body.md
           else
@@ -140,7 +201,7 @@ jobs:
 
           ## Build Info
 
-          Automated release from Build workflow run ${{ env.RUN_ID }}.
+          Automated ${{ env.RELEASE_KIND }} from build run ${{ env.RUN_ID }} at commit `${{ env.BUILD_COMMIT_SHORT }}`.
 
           Artifacts:
           - Linux x64
@@ -189,6 +250,8 @@ jobs:
           EOF
 
       - name: Append China mirror links
+        # The Gitee mirror only carries formal tags; an alpha tag would link to a 404.
+        if: ${{ !inputs.alpha }}
         uses: ./.github/actions/append-mirror-links
         with:
           tag: v${{ env.APP_VERSION }}
@@ -198,8 +261,9 @@ jobs:
 
       - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
-          tag_name: v${{ env.APP_VERSION }}
-          name: v${{ env.APP_VERSION }}
-          prerelease: false
+          tag_name: ${{ env.TAG_NAME }}
+          name: ${{ env.RELEASE_NAME }}
+          target_commitish: ${{ env.TARGET_COMMITISH }}
+          prerelease: ${{ env.IS_PRERELEASE }}
           body_path: release_body.md
           files: dist/*
