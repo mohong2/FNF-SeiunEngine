@@ -90,13 +90,11 @@ jobs:
             echo "RELEASE_NAME=Alpha v${APP_VERSION} (build ${RUN_ID})" >> "$GITHUB_ENV"
             echo "IS_PRERELEASE=true" >> "$GITHUB_ENV"
             echo "RELEASE_KIND=pre-release" >> "$GITHUB_ENV"
-            echo "TARGET_COMMITISH=${BUILD_COMMIT}" >> "$GITHUB_ENV"
           else
             echo "TAG_NAME=v${APP_VERSION}" >> "$GITHUB_ENV"
             echo "RELEASE_NAME=v${APP_VERSION}" >> "$GITHUB_ENV"
             echo "IS_PRERELEASE=false" >> "$GITHUB_ENV"
             echo "RELEASE_KIND=release" >> "$GITHUB_ENV"
-            echo "TARGET_COMMITISH=main" >> "$GITHUB_ENV"
           fi
           echo "publishing $TAG_NAME (prerelease=$IS_PRERELEASE)"
 
@@ -263,7 +261,6 @@ jobs:
         with:
           tag_name: ${{ env.TAG_NAME }}
           name: ${{ env.RELEASE_NAME }}
-          target_commitish: ${{ env.TARGET_COMMITISH }}
           prerelease: ${{ env.IS_PRERELEASE }}
           body_path: release_body.md
           files: dist/*
