@@ -14,6 +14,7 @@ import lime.utils.UInt8Array;
 import mohong.TraceManager;
 import openfl.display.BitmapData;
 import openfl.display3D.Context3D;
+import openfl.display3D.textures.RectangleTexture;
 import sys.thread.Lock;
 import sys.thread.Mutex;
 import sys.thread.Thread;
@@ -26,6 +27,7 @@ private typedef CompressJob = {
 	var height:Int;
 	var source:UInt8Array;
 	var result:Bytes;
+	var format:Int;
 	var failed:Bool;
 	var elapsedMs:Float;
 }
@@ -34,36 +36,63 @@ private typedef CompressJob = {
  * Load-time GPU texture compression.
  *
  * Engine rule: heavy image work belongs to the loading screen. Every bitmap
- * that is created before the countdown is compressed to BC7 on a worker thread
- * and uploaded as a block-compressed texture, so gameplay keeps the four-times
- * smaller VRAM footprint without paying any encode cost. Graphics created after
- * the countdown (mid-song event images) deliberately stay RGBA: the stock PNG
- * path is cheaper than a compression pass on the main thread.
+ * that is created before the countdown is compressed to a block format on a
+ * worker thread and uploaded as a compressed texture, so gameplay keeps the
+ * four-times smaller VRAM footprint without paying any encode cost. Graphics
+ * created after the countdown (mid-song event images) deliberately stay RGBA:
+ * the stock PNG path is cheaper than a compression pass on the main thread.
+ *
+ * Two block formats, both 16 bytes per 4x4 block, so one payload layout covers
+ * both: BC7 (desktop GPUs, best quality per byte) and ASTC 4x4 (every recent
+ * Android GPU; Mali/Adreno/PowerVR have no BC7). The probe picks one and stores
+ * its GL enum next to the payload.
  *
  * The compressed payload is also the restore source. A CPU drop or a context
  * loss re-uploads the same blocks; a pixel read decodes them back to BGRA
  * instead of decoding the PNG again. No file is written anywhere.
  *
- * Kill switch: FNF_GFX_COMPRESS=0. Quality: FNF_GFX_COMPRESS_LEVEL=0..4.
- * Worker CPUs: FNF_GFX_COMPRESS_THREADS. Smallest compressed image:
- * FNF_GFX_COMPRESS_MIN (pixels).
+ * Runtime knobs:
+ *  - gfx.txt in the game directory (the only option on Android, where there is
+ *    no environment): 'compress=auto|off', 'format=auto|bc7|astc',
+ *    'level=0..4', 'threads=N', 'min=pixels', 'trace=on'.
+ *  - environment, desktop: FNF_GFX_COMPRESS=0, FNF_GFX_COMPRESS_LEVEL,
+ *    FNF_GFX_COMPRESS_THREADS, FNF_GFX_COMPRESS_MIN, FNF_GFX_TRACE,
+ *    FNF_GFX_COMPRESS_TRACE. gfx.txt wins over the environment.
+ *  - logs/gfx.txt records what the probe found and what every load installed,
+ *    so a device without a console can be diagnosed after the fact.
  */
 class GfxCompress
 {
 	/** GL_EXT_texture_compression_bptc / GL 4.2 core BC7. */
 	public static inline var GL_BC7:Int = 0x8E8C;
 
-	/** Compressed payloads encode whole 4x4 blocks. */
+	/** GL_KHR_texture_compression_astc_ldr / GLES 3.2 core, 4x4 blocks. */
+	public static inline var GL_ASTC_4X4:Int = 0x93B0;
+
+	/** Compressed payloads encode whole 4x4 blocks in both formats. */
 	static inline var BLOCK_BYTES:Int = 16;
 
 	/** Fallback GPU limit until the real MAX_TEXTURE_SIZE probe succeeds. */
 	static inline var DEFAULT_MAX_TEXTURE:Int = 16384;
 
+	/** Optional override file, in the game directory. */
+	static inline var CONFIG_FILE:String = 'gfx.txt';
+
+	/** Capability + result log, readable over adb on a non-rooted phone. */
+	static inline var LOG_FILE:String = 'logs/gfx.txt';
+
+	/** Format preference: 0 auto, 1 BC7 only, 2 ASTC only. */
+	static inline var PREF_AUTO:Int = 0;
+	static inline var PREF_BC7:Int = 1;
+	static inline var PREF_ASTC:Int = 2;
+
 	public static var enabled(default, null):Bool = true;
 	public static var format(default, null):Int = 0;
 	public static var formatName(default, null):String = '';
-	// uber1 + linear weights: visually transparent on this art (PSNR ~56 dB)
+	public static var formatPreference(default, null):Int = PREF_AUTO;
+	// BC7: uber1 + linear weights, visually transparent on this art (PSNR ~56 dB)
 	// while the load-time pass stays close to the decode cost it replaces.
+	// ASTC: level 1 maps to astcenc effort 10, which is its "fast" preset.
 	public static var quality(default, null):Int = 1;
 	public static var threads(default, null):Int = 1;
 	public static var minPixels(default, null):Int = 128 * 128;
@@ -75,13 +104,23 @@ class GfxCompress
 	public static var encodeMsTotal:Float = 0;
 	public static var flushMsTotal:Float = 0;
 	public static var skippedCount:Int = 0;
+	public static var failedTotal:Int = 0;
 
 	static var initialized:Bool = false;
 	static var traceEnabled:Bool = false;
 	/** Per-job lines (encode/done) only; FNF_GFX_COMPRESS_TRACE=1. */
 	static var verboseTrace:Bool = false;
-	static var probeState:Int = 0; // 0 = not probed, 1 = BC7 ready, 2 = unavailable
+	static var probeState:Int = 0; // 0 = not probed, 1 = a format is ready, 2 = unavailable
 	static var maxTexture:Int = DEFAULT_MAX_TEXTURE;
+	static var configSource:String = 'defaults';
+	static var logOpened:Bool = false;
+	/** gfx.txt self-test: encode, decode and measure PSNR on the first images. */
+	static var selfTest:Bool = false;
+	static var selfTestCount:Int = 0;
+
+	/** Which codecs the linked lime binary actually contains. */
+	static var codecBC7:Bool = false;
+	static var codecASTC:Bool = false;
 
 	static var mutex:Mutex;
 	static var signal:Lock;
@@ -113,8 +152,6 @@ class GfxCompress
 			var parsed:Null<Int> = Std.parseInt(rawQuality);
 			if (parsed != null) quality = parsed;
 		}
-		if (quality < 0) quality = 0;
-		if (quality > TexCodec.MAX_QUALITY) quality = TexCodec.MAX_QUALITY;
 
 		var rawThreads:String = Sys.getEnv('FNF_GFX_COMPRESS_THREADS');
 		// Haxe 4.3's Sys has no cpuCount(); NUMBER_OF_PROCESSORS is the portable
@@ -136,8 +173,6 @@ class GfxCompress
 			var parsedThreads:Null<Int> = Std.parseInt(rawThreads);
 			if (parsedThreads != null) threads = parsedThreads;
 		}
-		if (threads < 1) threads = 1;
-		if (threads > 32) threads = 32;
 
 		var rawMin:String = Sys.getEnv('FNF_GFX_COMPRESS_MIN');
 		if (rawMin != null && rawMin.length > 0)
@@ -145,36 +180,209 @@ class GfxCompress
 			var parsedMin:Null<Int> = Std.parseInt(rawMin);
 			if (parsedMin != null) minPixels = parsedMin;
 		}
-		if (minPixels < 0) minPixels = 0;
 		#else
 		enabled = false;
 		#end
 
-		// The native codec is a separate binary from this Haxe code. A stale lime
-		// ndll (an Android build made without 'lime rebuild android') has no
-		// lime_bc7_encode symbol; fail the pass once at startup instead of
-		// failing every image in the middle of a load.
-		if (enabled && !codecReady())
+		// The config file is the only switch Android has: no environment, no
+		// console, and no second chance at answering "is compression on?".
+		if (enabled) readConfigFile();
+
+		if (quality < 0) quality = 0;
+		if (quality > TexCodec.MAX_QUALITY) quality = TexCodec.MAX_QUALITY;
+		if (threads < 1) threads = 1;
+		if (threads > 32) threads = 32;
+		if (minPixels < 0) minPixels = 0;
+
+		// The native codecs are a separate binary from this Haxe code. A stale
+		// lime ndll (an Android build made without 'lime rebuild android') has
+		// no lime_bc7_encode/lime_astc_encode symbol; fail the pass once at
+		// startup instead of failing every image in the middle of a load.
+		if (enabled)
 		{
-			enabled = false;
-			TraceManager.warn('trace.gfx.compress', 'GfxCompress native codec missing; textures stay RGBA');
+			codecBC7 = codecReady(true);
+			codecASTC = codecReady(false);
+			if (!codecBC7 && !codecASTC)
+			{
+				enabled = false;
+				TraceManager.warn('trace.gfx.compress', 'GfxCompress native codec missing; textures stay RGBA');
+				log('init DISABLED (no native codec in this lime.ndll)');
+			}
 		}
 
-		TraceManager.info('trace.gfx.compress', 'GfxCompress init (enabled={}, level={}, threads={}, min={}px)',
-			[Std.string(enabled), Std.string(quality), Std.string(threads), Std.string(minPixels)]);
+		var line:String = 'init (enabled=' + Std.string(enabled)
+			+ ', pref=' + preferenceName(formatPreference)
+			+ ', level=' + Std.string(quality)
+			+ ', threads=' + Std.string(threads)
+			+ ', min=' + Std.string(minPixels) + 'px'
+			+ ', bc7=' + Std.string(codecBC7)
+			+ ', astc=' + Std.string(codecASTC)
+			+ ', config=' + configSource + ')';
+		TraceManager.info('trace.gfx.compress', 'GfxCompress ' + line);
+		log(line);
+		println(line);
 	}
 
-	/** One 4x4 encode/decode round trip: proves the linked ndll really has the codec. */
-	static function codecReady():Bool
+	/** One 4x4 encode round trip: proves the linked ndll really has the codec. */
+	static function codecReady(bc7:Bool):Bool
 	{
 		try
 		{
 			var source = UInt8Array.fromBytes(Bytes.alloc(4));
 			var blocks = Bytes.alloc(16);
-			return TexCodec.encodeBC7(source, blocks, 1, 1, 0, 1);
+			if (bc7) return TexCodec.encodeBC7(source, blocks, 1, 1, 0, 1);
+			if (!TexCodec.astcReady()) return false;
+			return TexCodec.encodeASTC(source, blocks, 1, 1, 0, 1);
 		}
 		catch (e:Dynamic) {}
 		return false;
+	}
+
+	// ============================================================
+	// gfx.txt
+	// ============================================================
+
+	static function readConfigFile():Void
+	{
+		#if sys
+		try
+		{
+			if (!sys.FileSystem.exists(CONFIG_FILE)) return;
+			var text:String = sys.io.File.getContent(CONFIG_FILE);
+			if (text == null || text.length == 0) return;
+
+			var applied:Int = 0;
+			for (raw in text.split('\n'))
+			{
+				var line:String = raw;
+				var hash:Int = line.indexOf('#');
+				if (hash >= 0) line = line.substr(0, hash);
+				line = StringTools.trim(line);
+				if (line.length == 0) continue;
+
+				var eq:Int = line.indexOf('=');
+				if (eq <= 0) continue;
+				var key:String = StringTools.trim(line.substr(0, eq)).toLowerCase();
+				var value:String = StringTools.trim(line.substr(eq + 1)).toLowerCase();
+				if (value.length == 0) continue;
+
+				var off:Bool = (value == '0' || value == 'off' || value == 'false' || value == 'no');
+				if (key == 'compress' || key == 'enabled')
+				{
+					enabled = !off;
+					applied++;
+				}
+				else if (key == 'format')
+				{
+					if (value == 'bc7' || value == 'bptc')
+					{
+						formatPreference = PREF_BC7;
+						applied++;
+					}
+					else if (value == 'astc')
+					{
+						formatPreference = PREF_ASTC;
+						applied++;
+					}
+					else if (value == 'auto' || value == 'any')
+					{
+						formatPreference = PREF_AUTO;
+						applied++;
+					}
+				}
+				else if (key == 'level' || key == 'quality')
+				{
+					var levelValue:Null<Int> = Std.parseInt(value);
+					if (levelValue != null)
+					{
+						quality = levelValue;
+						applied++;
+					}
+				}
+				else if (key == 'threads')
+				{
+					var threadValue:Null<Int> = Std.parseInt(value);
+					if (threadValue != null)
+					{
+						threads = threadValue;
+						applied++;
+					}
+				}
+				else if (key == 'min')
+				{
+					var minValue:Null<Int> = Std.parseInt(value);
+					if (minValue != null)
+					{
+						minPixels = minValue;
+						applied++;
+					}
+				}
+				else if (key == 'trace')
+				{
+					traceEnabled = !off;
+					verboseTrace = (value == '2' || value == 'verbose');
+					applied++;
+				}
+				else if (key == 'selftest')
+				{
+					selfTest = !off;
+					applied++;
+				}
+				// Unknown keys are ignored on purpose: a typo must not take the
+				// whole load screen down.
+			}
+			if (applied > 0) configSource = CONFIG_FILE;
+		}
+		catch (e:Dynamic) {}
+		#end
+	}
+
+	// ============================================================
+	// logs/gfx.txt
+	// ============================================================
+
+	/**
+	 * Append one timestamped line to logs/gfx.txt.
+	 *
+	 * A handful of lines per session, not per frame. On Android this file is the
+	 * only way to see what the probe decided, so it is not behind a debug flag.
+	 */
+	static function log(line:String):Void
+	{
+		#if sys
+		try
+		{
+			if (!logOpened)
+			{
+				logOpened = true;
+				if (!sys.FileSystem.exists('logs')) sys.FileSystem.createDirectory('logs');
+				// Start every session with a fresh file; the interesting lines are
+				// the ones from this run.
+				sys.io.File.saveContent(LOG_FILE, '');
+			}
+			var handle = sys.io.File.append(LOG_FILE, false);
+			handle.writeString(Date.now().toString() + ' | ' + line + '\n');
+			handle.close();
+		}
+		catch (e:Dynamic) {}
+		#end
+	}
+
+	static function println(line:String):Void
+	{
+		#if sys
+		if (traceEnabled)
+		{
+			try { Sys.println('[GfxCompress] ' + line); } catch (e:Dynamic) {}
+		}
+		#end
+	}
+
+	static function preferenceName(pref:Int):String
+	{
+		if (pref == PREF_BC7) return 'bc7';
+		if (pref == PREF_ASTC) return 'astc';
+		return 'auto';
 	}
 
 	/**
@@ -200,8 +408,9 @@ class GfxCompress
 	}
 
 	/**
-	 * Probe the GL context for BC7 support. Called on the main thread from the
-	 * first image load; a missing context is not fatal, the next image retries.
+	 * Probe the GL context for a supported block format. Called on the main
+	 * thread from the first image load; a missing context is not fatal, the next
+	 * image retries.
 	 */
 	static function probe():Bool
 	{
@@ -211,7 +420,9 @@ class GfxCompress
 		var context:Context3D = FlxG.stage != null ? FlxG.stage.context3D : null;
 		if (context == null) return false;
 
-		var supported:Bool = false;
+		var hasBC7:Bool = false;
+		var hasASTC:Bool = false;
+		var driver:String = '';
 		try
 		{
 			var gl = @:privateAccess context.gl;
@@ -224,61 +435,97 @@ class GfxCompress
 				}
 				catch (e:Dynamic) {}
 
+				try
+				{
+					var vendor:Dynamic = gl.getParameter(GL.VENDOR);
+					var renderer:Dynamic = gl.getParameter(GL.RENDERER);
+					var version:Dynamic = gl.getParameter(GL.VERSION);
+					driver = 'vendor=' + Std.string(vendor) + ' renderer=' + Std.string(renderer) + ' version=' + Std.string(version);
+				}
+				catch (e:Dynamic) {}
+
 				var values:Dynamic = gl.getParameter(GL.COMPRESSED_TEXTURE_FORMATS);
 				if (values != null)
 				{
-					var count:Int = Std.int(values.length);
-					for (i in 0...count)
+					try
 					{
-						if (untyped values[i] == GL_BC7)
+						var count:Int = Std.int(values.length);
+						for (i in 0...count)
 						{
-							supported = true;
-							break;
+							var value:Int = Std.int(untyped values[i]);
+							if (value == GL_BC7) hasBC7 = true;
+							if (value == GL_ASTC_4X4) hasASTC = true;
 						}
 					}
+					catch (e:Dynamic) {}
 				}
 
-				if (!supported)
+				var extensions:Array<String> = null;
+				try { extensions = gl.getSupportedExtensions(); } catch (e:Dynamic) {}
+				if (extensions != null)
 				{
-					var extensions:Array<String> = gl.getSupportedExtensions();
-					if (extensions != null)
+					for (name in extensions)
 					{
-						for (name in extensions)
-						{
-							var lower:String = name.toLowerCase();
-							if (lower.indexOf('bptc') >= 0)
-							{
-								supported = true;
-								break;
-							}
-						}
+						if (name == null) continue;
+						var lower:String = name.toLowerCase();
+						if (!hasBC7 && lower.indexOf('bptc') >= 0) hasBC7 = true;
+						// KHR_texture_compression_astc_ldr / OES_texture_compression_astc
+						if (!hasASTC && lower.indexOf('compression_astc') >= 0) hasASTC = true;
 					}
 				}
 			}
 		}
 		catch (e:Dynamic)
 		{
-			supported = false;
+			hasBC7 = false;
+			hasASTC = false;
 		}
 
-		probeState = supported ? 1 : 2;
-		if (supported)
+		if (!codecBC7) hasBC7 = false;
+		if (!codecASTC) hasASTC = false;
+
+		var chosen:Int = 0;
+		if (formatPreference == PREF_BC7)
 		{
-			format = GL_BC7;
-			formatName = 'BC7';
-			TraceManager.info('trace.gfx.compress', 'GfxCompress BC7 available (maxTexture={})', [Std.string(maxTexture)]);
-			#if sys
-			if (traceEnabled) Sys.println('[GfxCompress] BC7 available, maxTexture=' + Std.string(maxTexture));
-			#end
+			if (hasBC7) chosen = GL_BC7;
+		}
+		else if (formatPreference == PREF_ASTC)
+		{
+			if (hasASTC) chosen = GL_ASTC_4X4;
 		}
 		else
 		{
-			TraceManager.info('trace.gfx.compress', 'GfxCompress no BC7 support; textures stay RGBA');
-			#if sys
-			if (traceEnabled) Sys.println('[GfxCompress] no BC7 support; textures stay RGBA');
-			#end
+			// BC7 first: on the desktop GPUs where both exist it is the better
+			// encoder, and Android never exposes it.
+			if (hasBC7) chosen = GL_BC7;
+			else if (hasASTC) chosen = GL_ASTC_4X4;
 		}
-		return supported;
+
+		var capabilities:String = 'bc7=' + Std.string(hasBC7)
+			+ ' astc=' + Std.string(hasASTC)
+			+ ' maxTexture=' + Std.string(maxTexture)
+			+ (driver.length > 0 ? ' ' + driver : '');
+
+		if (chosen == 0)
+		{
+			probeState = 2;
+			format = 0;
+			formatName = 'RGBA';
+			var line:String = 'no block format; textures stay RGBA (' + capabilities + ')';
+			TraceManager.info('trace.gfx.compress', 'GfxCompress ' + line);
+			log(line);
+			println(line);
+			return false;
+		}
+
+		probeState = 1;
+		format = chosen;
+		formatName = (chosen == GL_BC7) ? 'BC7' : 'ASTC4x4';
+		var line:String = formatName + ' available (' + capabilities + ')';
+		TraceManager.info('trace.gfx.compress', 'GfxCompress ' + line);
+		log(line);
+		println(line);
+		return true;
 	}
 
 	/**
@@ -326,6 +573,7 @@ class GfxCompress
 			height: bmp.height,
 			source: source,
 			result: result,
+			format: format,
 			failed: false,
 			elapsedMs: 0
 		};
@@ -346,6 +594,23 @@ class GfxCompress
 		worker = Thread.create(workerLoop);
 	}
 
+	/** astcenc effort for this engine's 0..4 quality level. */
+	static function astcEffort(level:Int):Int
+	{
+		if (level <= 0) return 0;
+		if (level == 1) return 10;
+		if (level == 2) return 40;
+		if (level == 3) return 75;
+		return 100;
+	}
+
+	static function encodeJob(job:CompressJob):Bool
+	{
+		if (job.format == GL_ASTC_4X4)
+			return TexCodec.encodeASTC(job.source, job.result, job.width, job.height, astcEffort(quality), threads);
+		return TexCodec.encodeBC7(job.source, job.result, job.width, job.height, quality, threads);
+	}
+
 	static function workerLoop():Void
 	{
 		while (true)
@@ -359,15 +624,10 @@ class GfxCompress
 			if (job == null) continue;
 
 			var started:Float = Timer.stamp();
-			if (verboseTrace)
-			{
-				#if sys
-				Sys.println('[GfxCompress] encode ' + job.key + ' ' + Std.string(job.width) + 'x' + Std.string(job.height));
-				#end
-			}
+			if (verboseTrace) println('encode ' + job.key + ' ' + Std.string(job.width) + 'x' + Std.string(job.height));
 			try
 			{
-				job.failed = !TexCodec.encodeBC7(job.source, job.result, job.width, job.height, quality, threads);
+				job.failed = !encodeJob(job);
 			}
 			catch (e:Dynamic)
 			{
@@ -377,14 +637,14 @@ class GfxCompress
 			// here is what lets the CPU copy actually die once the bitmap releases it;
 			// anything that still points at the job (the restore closure, a queued
 			// result) must never resurrect the full RGBA buffer.
-			job.source = null;
 			job.elapsedMs = (Timer.stamp() - started) * 1000.0;
-			if (verboseTrace)
+			if (selfTest && !job.failed && selfTestCount < 3 && job.width * job.height >= 512 * 512)
 			{
-				#if sys
-				Sys.println('[GfxCompress] done ' + job.key + ' in ' + Std.string(Math.round(job.elapsedMs)) + 'ms failed=' + Std.string(job.failed));
-				#end
+				selfTestCount++;
+				try { measureJob(job); } catch (e:Dynamic) {}
 			}
+			job.source = null;
+			if (verboseTrace) println('done ' + job.key + ' in ' + Std.string(Math.round(job.elapsedMs)) + 'ms failed=' + Std.string(job.failed));
 
 			mutex.acquire();
 			finished++;
@@ -392,6 +652,96 @@ class GfxCompress
 			mutex.release();
 			doneLock.release();
 		}
+	}
+
+	/**
+	 * Encode/decode a real texture and report the error, so the quality of the
+	 * chosen format can be checked on any device without a console. Runs only
+	 * when gfx.txt says selftest=on, and at most three times per session.
+	 */
+	static function measureJob(job:CompressJob):Void
+	{
+		runMeasure(job, job.format);
+		// The other format too: one run then answers "what would the phone get
+		// on this exact art" without needing a second device.
+		runMeasure(job, job.format == GL_ASTC_4X4 ? GL_BC7 : GL_ASTC_4X4);
+	}
+
+	static function runMeasure(job:CompressJob, fmt:Int):Void
+	{
+		try
+		{
+			measureCodec(job, fmt);
+		}
+		catch (e:Dynamic)
+		{
+			// A diagnostics path must never take the load down; report and move on.
+			log('selftest ' + job.key + ' ' + codecName(fmt) + ' threw ' + Std.string(e));
+		}
+	}
+
+	static function measureCodec(job:CompressJob, fmt:Int):Void
+	{
+		var width:Int = job.width;
+		var height:Int = job.height;
+		var blocksWide:Int = (width + 3) >> 2;
+		var blocksHigh:Int = (height + 3) >> 2;
+		var blocks:Bytes = Bytes.alloc(blocksWide * blocksHigh * BLOCK_BYTES);
+
+		var started:Float = Timer.stamp();
+		var encoded:Bool = (fmt == GL_ASTC_4X4)
+			? TexCodec.encodeASTC(job.source, blocks, width, height, astcEffort(quality), threads)
+			: TexCodec.encodeBC7(job.source, blocks, width, height, quality, threads);
+		var encodeMs:Float = (Timer.stamp() - started) * 1000.0;
+		if (!encoded)
+		{
+			log('selftest ' + job.key + ' ' + codecName(fmt) + ' encode failed (' + capLine() + ')');
+			return;
+		}
+
+		var raw:Bytes = Bytes.alloc(width * height * 4);
+		var decoded:Bool = (fmt == GL_ASTC_4X4)
+			? TexCodec.decodeASTC(blocks, raw, width, height, threads)
+			: TexCodec.decodeBC7(blocks, raw, width, height, threads);
+		if (!decoded)
+		{
+			log('selftest ' + job.key + ' ' + codecName(fmt) + ' decode failed (' + capLine() + ')');
+			return;
+		}
+
+		var count:Int = width * height;
+		var source:UInt8Array = job.source;
+		var mse:Float = 0;
+		var maxError:Int = 0;
+		for (i in 0...count)
+		{
+			var o:Int = i * 4;
+			for (c in 0...3)
+			{
+				var a:Int = Std.int(source[o + c]);
+				var b:Int = raw.get(o + c);
+				var d:Int = a - b;
+				if (d < 0) d = -d;
+				if (d > maxError) maxError = d;
+				mse += d * d;
+			}
+		}
+		var samples:Float = count * 3.0;
+		mse /= samples;
+		var psnr:Float = mse <= 0 ? 99.0 : 10.0 * Math.log(65025.0 / mse) / Math.log(10.0);
+		var megapixels:Float = count / 1000000.0;
+		var rate:Float = encodeMs > 0 ? megapixels / (encodeMs / 1000.0) : 0;
+		log('selftest ' + job.key + ' ' + Std.string(width) + 'x' + Std.string(height)
+			+ ' ' + codecName(fmt)
+			+ ' psnr=' + Std.string(Math.round(psnr * 100) / 100) + 'dB'
+			+ ' maxErr=' + Std.string(maxError)
+			+ ' encodeMs=' + Std.string(Math.round(encodeMs))
+			+ ' ' + Std.string(Math.round(rate * 10) / 10) + 'MP/s');
+	}
+
+	static function codecName(fmt:Int):String
+	{
+		return fmt == GL_ASTC_4X4 ? 'ASTC4x4' : 'BC7';
 	}
 
 	/**
@@ -436,13 +786,14 @@ class GfxCompress
 				continue;
 			}
 			// Capture the payload and its dimensions only. Capturing the job itself
-			// would pin `source` - the whole RGBA pixel buffer - for as long as the
-			// restore closure lives, i.e. for the whole lifetime of the bitmap.
+			// would pin the source pixels - the whole RGBA buffer - for as long as
+			// the restore closure lives, i.e. for the whole bitmap lifetime.
 			var payload:Bytes = job.result;
 			var payloadWidth:Int = job.width;
 			var payloadHeight:Int = job.height;
-			var decode = function():BitmapData return decodeToBitmap(payload, payloadWidth, payloadHeight);
-			if (job.bitmap.setCompressedRGBA(job.result, format, decode))
+			var payloadFormat:Int = job.format;
+			var decode = function():BitmapData return decodeToBitmap(payload, payloadWidth, payloadHeight, payloadFormat);
+			if (job.bitmap.setCompressedRGBA(job.result, job.format, decode))
 			{
 				installed++;
 				bytes += job.result.length;
@@ -451,12 +802,9 @@ class GfxCompress
 				encodedCount++;
 				if (traceEnabled)
 				{
-					#if sys
-					Sys.println('[GfxCompress] ' + (job.key == null ? '(nokey)' : job.key)
-						+ ' ' + Std.string(job.width) + 'x' + Std.string(job.height)
+					println(job.key + ' ' + Std.string(job.width) + 'x' + Std.string(job.height)
 						+ ' -> ' + formatName + ' ' + Std.string(Math.round(job.result.length / 1024)) + 'KB'
 						+ ' in ' + Std.string(Math.round(job.elapsedMs)) + 'ms');
-					#end
 				}
 			}
 			else
@@ -470,30 +818,57 @@ class GfxCompress
 		encodedPixels += pixels;
 		encodedBytes += bytes;
 		encodeMsTotal += encodeMs;
+		failedTotal += failed;
 		var flushMs:Float = (Timer.stamp() - waitStarted) * 1000.0;
 		flushMsTotal += flushMs;
+
+		if (failed > 0 && installed == 0)
+		{
+			// Nothing has ever gone through in this load. Failing every image is
+			// the signature of a driver that advertises a format it cannot store,
+			// or of a broken encoder; stop paying for it instead of retrying the
+			// same thing for the whole game.
+			enabled = false;
+			probeState = 2;
+			var line:String = 'disabled: all ' + Std.string(failed) + ' uploads failed in one load ('
+				+ capLine() + ')';
+			TraceManager.warn('trace.gfx.compress', 'GfxCompress ' + line);
+			log(line);
+			println(line);
+		}
 
 		if (installed > 0 || failed > 0)
 		{
 			var line:String = 'installed=' + Std.string(installed)
 				+ ' failed=' + Std.string(failed)
+				+ ' fmt=' + formatName
 				+ ' pixels=' + Std.string(Math.round(pixels))
 				+ ' payloadMB=' + Std.string(Math.round(bytes / 1048576 * 10) / 10)
 				+ ' encodeMs=' + Std.string(Math.round(encodeMs))
 				+ ' flushMs=' + Std.string(Math.round(flushMs));
 			TraceManager.info('trace.gfx.compress', 'GfxCompress ' + line);
-			#if sys
-			if (traceEnabled) Sys.println('[GfxCompress] ' + line);
-			#end
+			log(line);
+			println(line);
 		}
 	}
 
-	/** Decode a BC7 payload back into premultiplied BGRA BitmapData pixels. */
-	public static function decodeToBitmap(bytes:Bytes, width:Int, height:Int):BitmapData
+	static function capLine():String
+	{
+		return 'pref=' + preferenceName(formatPreference)
+			+ ' fmt=' + formatName
+			+ ' codecErr=' + Std.string(TexCodec.astcLastError());
+	}
+
+	/** Decode a compressed payload back into premultiplied BGRA BitmapData pixels. */
+	public static function decodeToBitmap(bytes:Bytes, width:Int, height:Int, payloadFormat:Int = 0):BitmapData
 	{
 		if (bytes == null || width <= 0 || height <= 0) return null;
+		var fmt:Int = payloadFormat > 0 ? payloadFormat : format;
 		var raw:Bytes = Bytes.alloc(width * height * 4);
-		if (!TexCodec.decodeBC7(bytes, raw, width, height, threads)) return null;
+		var ok:Bool = (fmt == GL_ASTC_4X4)
+			? TexCodec.decodeASTC(bytes, raw, width, height, threads)
+			: TexCodec.decodeBC7(bytes, raw, width, height, threads);
+		if (!ok) return null;
 
 		var buffer:ImageBuffer = new ImageBuffer(UInt8Array.fromBytes(raw), width, height, 32, PixelFormat.BGRA32);
 		// The payload stores the same premultiplied BGRA that BitmapData keeps,
@@ -511,5 +886,39 @@ class GfxCompress
 			+ ' encodeMs=' + Std.string(Math.round(encodeMsTotal))
 			+ ' flushMs=' + Std.string(Math.round(flushMsTotal))
 			+ ' skipped=' + Std.string(skippedCount);
+	}
+
+	/**
+	 * One-line compression summary for the heartbeat file, so a phone can be
+	 * diagnosed from crash/heartbeat.txt alone.
+	 */
+	public static function diagLine():String
+	{
+		if (!enabled) return 'off';
+		if (format == 0) return 'rgba';
+		var saved:Float = encodedPixels * 4 - encodedBytes;
+		// Upload counters come from the renderer: they are the difference between
+		// "the payload was built" and "the GPU really is sampling it".
+		var uploads:String = '';
+		try
+		{
+			var accepted:Int = RectangleTexture.compressedUploads;
+			var refused:Int = RectangleTexture.compressedUploadFailures;
+			if (accepted > 0 || refused > 0)
+			{
+				uploads = ' up=' + Std.string(accepted);
+				if (refused > 0) uploads += '/' + Std.string(refused) + '(0x' + StringTools.hex(RectangleTexture.compressedUploadError) + ')';
+			}
+		}
+		catch (e:Dynamic) {}
+
+		return formatName
+			+ ' n=' + Std.string(encodedCount)
+			+ ' ' + Std.string(Math.round(encodedPixels / 100000.0) / 10) + 'Mpx'
+			+ ' payload=' + Std.string(Math.round(encodedBytes / 1048576 * 10) / 10) + 'MB'
+			+ ' saved=' + Std.string(Math.round(saved / 1048576 * 10) / 10) + 'MB'
+			+ ' enc=' + Std.string(Math.round(encodeMsTotal)) + 'ms'
+			+ ' fail=' + Std.string(failedTotal)
+			+ uploads;
 	}
 }

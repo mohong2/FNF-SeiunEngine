@@ -1,5 +1,6 @@
 package backend;
 
+import backend.gfx.GfxCompress;
 import flixel.FlxG;
 import lime.graphics.opengl.GL;
 import lime.system.System as LimeSystem;
@@ -534,10 +535,14 @@ class SystemDiag
 			try { mem = Std.int(OpenFlSystem.totalMemory / 1048576); } catch (e:Dynamic) {}
 
 			// Bucket the volatile values so the file is rewritten only on real change.
+			var gfx:String = '';
+			try { gfx = ' | gfx=' + GfxCompress.diagLine(); } catch (e:Dynamic) {}
+
 			var content = 'state=' + stateName
 				+ ' | fps=' + Std.string(Std.int(fps / 5) * 5)
 				+ ' | mem=' + Std.string(Std.int(mem / 10) * 10) + 'MB'
-				+ ' | glErr=' + GlErrorWatchdog.snapshot();
+				+ ' | glErr=' + GlErrorWatchdog.snapshot()
+				+ gfx;
 			if (content == lastHeartbeatContent) return;
 			lastHeartbeatContent = content;
 
