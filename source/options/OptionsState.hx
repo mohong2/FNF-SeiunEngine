@@ -270,6 +270,7 @@ class OptionsState extends MusicBeatState
 			'onChangeTraceConsole'         => onChangeTraceConsole,
 			'onChangeTraceConsoleLevel'    => onChangeTraceConsoleLevel,
 			'onClearImageCache'            => onClearImageCache,
+			'onChangeGfxCompression'       => onChangeGfxCompression,
 			'onChangeShowWatermark'        => onChangeShowWatermark,
 			'onChangeShowNoteOptimizationNotice' => onChangeShowNoteOptimizationNotice,
 			'onClearChartCache'            => onClearChartCache,
@@ -1366,6 +1367,13 @@ class OptionsState extends MusicBeatState
 		setDescText.screenCenter(Y);
 		setDescText.y += 270;
 
+		// Long descriptions (and the live status line the texture-compression row appends)
+		// used to run off the bottom edge. Pin the field to the bottom instead of the centre
+		// offset whenever it would not fit, so every page keeps its text on screen.
+		var maxBottom:Float = FlxG.height - 30;
+		if (setDescText.y + setDescText.height > maxBottom)
+			setDescText.y = maxBottom - setDescText.height;
+
 		setDescBox.setPosition(setDescText.x - 10, setDescText.y - 10);
 		setDescBox.setGraphicSize(Std.int(setDescText.width + 20), Std.int(setDescText.height + 25));
 		setDescBox.updateHitbox();
@@ -2395,6 +2403,25 @@ class OptionsState extends MusicBeatState
 				.replace('{mb}', mbStr);
 		}
 		backend.Dialog.show(Language.get('option.clearImageCache.doneTitle', 'Image Cache'), msg, 'Info');
+	}
+
+	/**
+	 * "GPU Texture Compression" toggle.
+	 *
+	 * Nothing is rebuilt: the pass re-reads the setting on the next image load, and a song
+	 * already playing is never touched (mid-song loads stay on the stock RGBA path). The
+	 * row's description carries the live status line, so that is what gets refreshed here.
+	 */
+	function onChangeGfxCompression()
+	{
+		if (setOptionsArray == null) return;
+		for (opt in setOptionsArray)
+			if (opt != null && opt.variable == 'gfxCompression') OptionLoader.refreshGfxStatus(opt);
+
+		// The panel under the list is sized from its text, so the description has to be
+		// rasterized again rather than just re-read.
+		descShown = null;
+		requestSettingsDescription();
 	}
 
 	/** "Version watermark" toggle: the stage-level TextField follows the setting immediately. */

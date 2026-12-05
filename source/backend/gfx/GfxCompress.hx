@@ -52,9 +52,14 @@ private typedef CompressJob = {
  * instead of decoding the PNG again. No file is written anywhere.
  *
  * Runtime knobs:
- *  - gfx.txt in the game directory (the only option on Android, where there is
- *    no environment): 'compress=auto|off', 'format=auto|bc7|astc',
- *    'level=0..4', 'threads=N', 'min=pixels', 'trace=on'.
+ *  - Options > Graphics > GPU Texture Compression: the player switch this runs
+ *    on (ClientPrefs.gfxCompression, re-read on every image load). Off = the
+ *    stock RGBA path, from the next load on, with no restart.
+ *  - gfx.txt in the game directory (the override on Android, where there is no
+ *    environment): 'compress=auto|off', 'format=auto|bc7|astc',
+ *    'level=0..4', 'threads=N', 'min=pixels', 'trace=on'. 'compress=off' wins
+ *    over the setting for that run, which is the escape hatch for a driver that
+ *    advertises a format it cannot store.
  *  - environment, desktop: FNF_GFX_COMPRESS=0, FNF_GFX_COMPRESS_LEVEL,
  *    FNF_GFX_COMPRESS_THREADS, FNF_GFX_COMPRESS_MIN, FNF_GFX_TRACE,
  *    FNF_GFX_COMPRESS_TRACE. gfx.txt wins over the environment.
@@ -122,6 +127,13 @@ class GfxCompress
 	static var codecBC7:Bool = false;
 	static var codecASTC:Bool = false;
 
+	/**
+	 * Why the pass is off, so the options row and the heartbeat can say it:
+	 * '' (running), 'config' (gfx.txt / env), 'codec' (ndll has no encoder),
+	 * 'driver' (every upload failed, circuit breaker tripped).
+	 */
+	static var offReason:String = '';
+
 	static var mutex:Mutex;
 	static var signal:Lock;
 	static var doneLock:Lock;
@@ -143,6 +155,7 @@ class GfxCompress
 
 		#if sys
 		enabled = Sys.getEnv('FNF_GFX_COMPRESS') != '0';
+		offReason = enabled ? '' : 'config';
 		traceEnabled = Sys.getEnv('FNF_GFX_TRACE') == '1' || Sys.getEnv('FNF_GFX_COMPRESS_TRACE') == '1';
 		verboseTrace = Sys.getEnv('FNF_GFX_COMPRESS_TRACE') == '1';
 
@@ -205,12 +218,15 @@ class GfxCompress
 			if (!codecBC7 && !codecASTC)
 			{
 				enabled = false;
+				offReason = 'codec';
 				TraceManager.warn('trace.gfx.compress', 'GfxCompress native codec missing; textures stay RGBA');
 				log('init DISABLED (no native codec in this lime.ndll)');
 			}
 		}
 
 		var line:String = 'init (enabled=' + Std.string(enabled)
+			+ (offReason.length > 0 ? '/' + offReason : '')
+			+ ', player=' + Std.string(userEnabled())
 			+ ', pref=' + preferenceName(formatPreference)
 			+ ', level=' + Std.string(quality)
 			+ ', threads=' + Std.string(threads)
@@ -270,6 +286,7 @@ class GfxCompress
 				if (key == 'compress' || key == 'enabled')
 				{
 					enabled = !off;
+					offReason = enabled ? '' : 'config';
 					applied++;
 				}
 				else if (key == 'format')
@@ -528,6 +545,72 @@ class GfxCompress
 		return true;
 	}
 
+	// ============================================================
+	// Player switch (Options > Graphics)
+	// ============================================================
+
+	/**
+	 * The player's switch. Re-read on every image load instead of being cached at
+	 * boot: a toggle in the menu has to work without a restart, and the cost is one
+	 * field read per texture.
+	 */
+	public static function userEnabled():Bool
+	{
+		try
+		{
+			var prefs = ClientPrefs.data;
+			if (prefs == null) return true;
+			// A save from before this field existed keeps the class default (true).
+			return prefs.gfxCompression != false;
+		}
+		catch (e:Dynamic) {}
+		return true;
+	}
+
+	/** "BC7" / "ASTC 4x4", the name a player can read in the options row. */
+	static function prettyFormat():String
+	{
+		if (format == GL_BC7) return 'BC7';
+		if (format == GL_ASTC_4X4) return 'ASTC 4x4';
+		return formatName;
+	}
+
+	/**
+	 * What this device is doing right now, in one line, for the options row.
+	 *
+	 * Deliberately answers the question a player (or a screenshot) cannot otherwise
+	 * ask: which format was picked here, how much VRAM the session has saved, and
+	 * why nothing is happening when something is wrong.
+	 */
+	public static function statusLine():String
+	{
+		if (offReason == 'config')
+			return Language.get('option.gfxCompression.status.forced', 'gfx.txt turned it off for this run.');
+		if (!enabled)
+			return Language.get('option.gfxCompression.status.unavailable',
+				'Not available on this device: textures stay RGBA.');
+		if (!userEnabled())
+			return Language.get('option.gfxCompression.status.off', 'Off: textures upload as plain RGBA.');
+		if (format == 0)
+		{
+			if (probeState == 0)
+				return Language.get('option.gfxCompression.status.waiting', 'Waiting for the first texture load...');
+			return Language.get('option.gfxCompression.status.unavailable',
+				'Not available on this device: textures stay RGBA.');
+		}
+
+		var line:String = Language.get('option.gfxCompression.status.on', 'In use: {fmt}')
+			.replace('{fmt}', prettyFormat());
+		if (encodedCount > 0)
+		{
+			var savedMb:Float = (encodedPixels * 4 - encodedBytes) / 1048576;
+			line += ' - ' + Language.get('option.gfxCompression.status.saved', '{n} textures, {mb} MB of VRAM saved')
+				.replace('{n}', Std.string(encodedCount))
+				.replace('{mb}', Std.string(Math.round(savedMb * 10) / 10));
+		}
+		return line;
+	}
+
 	/**
 	 * Queue a freshly loaded graphic for load-time compression.
 	 *
@@ -538,6 +621,9 @@ class GfxCompress
 	{
 		if (!initialized) init();
 		if (!enabled) return false;
+		// The player's switch is checked before the probe: a disabled row must not
+		// even look at the GL context.
+		if (!userEnabled()) return false;
 		// The Vulkan renderer keeps its own texture table and uploads from CPU
 		// pixels, so a GL compressed texture would never be sampled there; skip
 		// the encode instead of decoding blocks again on every re-upload.
@@ -829,6 +915,7 @@ class GfxCompress
 			// or of a broken encoder; stop paying for it instead of retrying the
 			// same thing for the whole game.
 			enabled = false;
+			offReason = 'driver';
 			probeState = 2;
 			var line:String = 'disabled: all ' + Std.string(failed) + ' uploads failed in one load ('
 				+ capLine() + ')';
@@ -894,7 +981,10 @@ class GfxCompress
 	 */
 	public static function diagLine():String
 	{
-		if (!enabled) return 'off';
+		if (!enabled) return 'off' + (offReason.length > 0 ? '(' + offReason + ')' : '');
+		// Capable but switched off by the player: a heartbeat must not read like a
+		// driver failure just because someone got more VRAM to spend.
+		if (!userEnabled()) return 'off(setting)';
 		if (format == 0) return 'rgba';
 		var saved:Float = encodedPixels * 4 - encodedBytes;
 		// Upload counters come from the renderer: they are the difference between

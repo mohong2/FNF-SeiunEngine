@@ -554,6 +554,11 @@ class OptionLoader
 						if (num > -1) opt.curOption = num;
 					}
 
+				case 'gfxCompression':
+					// The row doubles as a status readout: which block format this device
+					// picked and how much VRAM the session has saved so far.
+					refreshGfxStatus(opt);
+
 				case 'traceConsoleEnabled':
 					#if (desktop && cpp && windows)
 					opt.getValue = function() {
@@ -562,6 +567,20 @@ class OptionLoader
 					#end
 			}
 		}
+	}
+
+	/**
+	 * Rewrites the live status line under the texture-compression row.
+	 *
+	 * The page builds it once (postProcessOptions) and the toggle handler calls it again,
+	 * so flipping the switch shows the new state immediately instead of keeping a stale
+	 * "In use: ASTC 4x4" until the menu is reopened.
+	 */
+	public static function refreshGfxStatus(opt:Option):Void
+	{
+		if (opt == null) return;
+		if (opt.descriptionBase == null) opt.descriptionBase = opt.description;
+		opt.description = opt.descriptionBase + '\n' + backend.gfx.GfxCompress.statusLine();
 	}
 
 	/** Clear caches. Call after language switch or hot-reload. */

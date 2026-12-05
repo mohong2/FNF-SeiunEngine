@@ -47,6 +47,16 @@
 		"defaultValue": true
 	},
 	{
+		"nameKey": "option.gfxCompression",
+		"defaultName": "GPU Texture Compression",
+		"descKey": "option.gfxCompression.desc",
+		"defaultDesc": "Compresses textures to BC7 (desktop) or ASTC 4x4 (Android) while they load, so each\none takes a quarter of the VRAM. No file is touched and gameplay is unchanged.\nOff = the original RGBA path (more VRAM, nothing else changes).",
+		"variable": "gfxCompression",
+		"type": "bool",
+		"defaultValue": true,
+		"onChange": "onChangeGfxCompression"
+	},
+	{
 		"nameKey": "option.clearImageCache",
 		"defaultName": "Clear Image Cache",
 		"descKey": "option.clearImageCache.desc",

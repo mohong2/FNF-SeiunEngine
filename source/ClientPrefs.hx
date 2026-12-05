@@ -192,6 +192,17 @@ import sys.io.Process;
 	 * them. Pixels are re-decoded transparently if anything reads them again.
 	 */
 	public var gfxCpuRelease:Bool = true;
+	/**
+	 * Player switch for load-time GPU texture compression (BC7 on desktop, ASTC 4x4 on
+	 * Android): every texture loaded before the countdown is uploaded as 4x4 blocks
+	 * instead of RGBA, which is a quarter of the VRAM at the same picture.
+	 *
+	 * Read live on each image load, so flipping it needs no restart: textures already
+	 * installed keep their format, the next load uses the new one, and a song already
+	 * playing is never touched (mid-song loads stay on the stock RGBA path either way).
+	 * gfx.txt (compress=off) still wins over this switch.
+	 */
+	public var gfxCompression:Bool = true;
 	/** Placeholder state for the "clear image cache" action button: a button option must bind a field, but the action never reads it. */
 	public var clearImageCache:Bool = false;
 	/** Bottom-right version/build watermark. Hidden automatically while a song is playing; it never takes input. */
