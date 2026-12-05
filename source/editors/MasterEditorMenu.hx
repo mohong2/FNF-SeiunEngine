@@ -8,7 +8,7 @@ import Discord.DiscordClient;
 import flixel.addons.display.FlxGridOverlay;
 import flixel.addons.transition.FlxTransitionableState;
 
-import flixel.sound.FlxSound;
+import flixel.system.FlxSound;
 import flixel.util.FlxSpriteUtil;
 #if MODS_ALLOWED
 import sys.FileSystem;

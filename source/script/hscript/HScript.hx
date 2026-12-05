@@ -23,7 +23,7 @@ import states.*;
 import substates.*;
 import flixel.FlxSprite;
 import flixel.text.FlxText;
-import flixel.sound.FlxSound;
+import flixel.system.FlxSound;
 import flixel.util.FlxTimer;
 import flixel.tweens.FlxTween;
 import flixel.tweens.FlxEase;

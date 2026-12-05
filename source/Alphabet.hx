@@ -7,7 +7,7 @@ import flixel.graphics.frames.FlxAtlasFrames;
  
  
  
-import flixel.sound.FlxSound;
+import flixel.system.FlxSound;
 import flash.media.Sound;
 
 using StringTools;

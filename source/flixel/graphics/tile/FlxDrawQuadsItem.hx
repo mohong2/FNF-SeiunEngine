@@ -1,8 +1,10 @@
 package flixel.graphics.tile;
 
 // Local override of .haxelib/flixel/git/flixel/graphics/tile/FlxDrawQuadsItem.hx.
-// Only the #if seiun_vulkan block at the top of render() is added; without that
-// define the file compiles to the upstream behaviour.
+// Same body as the fork file plus two engine-only additions: the #if seiun_vulkan submit
+// block in render(), and an explicit endFill() after drawQuads() (upstream #3462). Without
+// seiun_vulkan the Vulkan block compiles away. The haxelib copy is not the one compiled -
+// port fork changes here as well.
 
 #if FLX_DRAW_QUADS
 import flixel.FlxCamera;
@@ -163,6 +165,41 @@ class FlxDrawQuadsItem extends FlxDrawBaseItem<FlxDrawQuadsItem>
 		pushTransform(matrix.d);
 		pushTransform(matrix.tx);
 		pushTransform(matrix.ty);
+
+		// The overwhelmingly common case is a null ColorTransform (uncoloured sprite).
+		// Both the alpha and the vertex-colour arrays then keep their "constant" invariant,
+		// so all the per-value bookkeeping below collapses to one branch.
+		if (transform == null)
+		{
+			if (uniformAlpha)
+			{
+				if (quadCount == 0)
+					firstAlpha = 1.0;
+			}
+			else
+			{
+				for (i in 0...VERTICES_PER_QUAD)
+					alphas.push(1.0);
+			}
+
+			if (hasVertexColors)
+			{
+				for (i in 0...VERTICES_PER_QUAD)
+				{
+					colorMultipliers.push(1);
+					colorMultipliers.push(1);
+					colorMultipliers.push(1);
+					colorMultipliers.push(1);
+					colorOffsets.push(0);
+					colorOffsets.push(0);
+					colorOffsets.push(0);
+					colorOffsets.push(0);
+				}
+			}
+
+			quadCount++;
+			return;
+		}
 
 		// --- alpha: constant attribute until the batch actually mixes alphas ---
 		var alphaVal = transform != null ? transform.alphaMultiplier : 1.0;
@@ -343,6 +380,9 @@ class FlxDrawQuadsItem extends FlxDrawBaseItem<FlxDrawQuadsItem>
 		#end
 		camera.canvas.graphics.beginShaderFill(shader);
 		camera.canvas.graphics.drawQuads(rects, null, transforms);
+		// Close the shader fill: without this the fill state stays open and later draws that
+		// do not begin their own fill are merged into this batch (upstream #3462).
+		camera.canvas.graphics.endFill();
 		super.render(camera);
 	}
 

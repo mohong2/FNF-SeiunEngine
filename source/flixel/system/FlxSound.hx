@@ -156,6 +156,11 @@ class FlxSound extends FlxBasic
 	 */
 	var _transform:SoundTransform;
 
+	/** Last values actually pushed to the native channel (see updateTransform). */
+	var _appliedVolume:Float = -1;
+	var _appliedPan:Float = -2;
+	var _appliedPitch:Float = -999;
+
 	/**
 	 * Internal tracker for whether the sound is paused or not (not the same as stopped).
 	 */
@@ -589,20 +594,32 @@ class FlxSound extends FlxBasic
 		_transform.volume = #if FLX_SOUND_SYSTEM (FlxG.sound.muted ? 0 : 1) * FlxG.sound.volume * backend.AudioDim.factor * #end
 			(group != null ? group.volume : 1) * _volume * _volumeAdjust;
 
-		if (_channel != null)
+		if (_channel == null)
+			return;
+
+		// update() calls this on every frame for every playing sound. Writing the same
+		// values back to the channel runs gain/pan math (and a native setPitch) unchanged, so
+		// skip the write when the final values did not move.
+		if (Math.abs(_transform.volume - _appliedVolume) < 0.0001
+			&& Math.abs(_transform.pan - _appliedPan) < 0.0001
+			&& _pitch == _appliedPitch)
+			return;
+
+		_appliedVolume = _transform.volume;
+		_appliedPan = _transform.pan;
+		_appliedPitch = _pitch;
+
+		_channel.soundTransform = _transform;
+
+		var source:lime.media.AudioSource = getAudioSource(_channel);
+
+		if (source != null)
 		{
-			_channel.soundTransform = _transform;
-
-			var source:lime.media.AudioSource = getAudioSource(_channel);
-
-			if (source != null)
-			{
-				#if cpp
-				@:privateAccess
-				source.__backend.setPitch(_pitch);
-				// trace('changing $name pitch new $_pitch');
-				#end
-			}
+			#if cpp
+			@:privateAccess
+			source.__backend.setPitch(_pitch);
+			// trace('changing $name pitch new $_pitch');
+			#end
 		}
 	}
 
@@ -641,6 +658,9 @@ class FlxSound extends FlxBasic
 		_time = StartTime;
 		_paused = false;
 		_channel = _sound.play(_time, 0, _transform);
+		_appliedVolume = -1;
+		_appliedPan = -2;
+		_appliedPitch = -999;
 		if (_channel != null)
 		{
 			#if (sys && openfl_legacy)
