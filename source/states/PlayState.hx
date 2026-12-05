@@ -3939,125 +3939,6 @@ class PlayState extends MusicBeatState
 	var songTime:Float = 0;
 	var songStartTicks:Int = -1;
 
-	/**
-	 * Muted song pre-buffering (keep-playing):
- * playback starts at volume 0 during loading and the AudioSource stays alive.
- * PCM decoding (mp3 especially), OpenAL buffer upload and vorbis stream init all happen up front,
- * so at countdown end only the volume is restored instead of creating a new channel,
- * eliminating the first-play stall (very noticeable on long modded oggs).
-	 */
-	function prebufferSongAudio():Void
-	{
-		// Music track: reuse FlxG.sound.music and play it at volume 0
-		try { FlxG.sound.playMusic(Paths.inst(PlayState.SONG.song), 0, false); } catch (e:Dynamic) {}
-
-		var tracks:Array<FlxSound> = [vocals, vocalsPlayer, opponentVocals];
-		for (snd in tracks)
-		{
-			if (snd == null || !snd.exists) continue;
-			snd.volume = 0;
-			try { snd.play(); } catch (e:Dynamic) {}
-		}
-
-		// Pause every source at the lime layer right after pre-buffering:
-		// the AudioSource stays alive (no setup cost when the countdown restores it),
-		// and a paused source outputs nothing, so no audio can leak during the countdown.
-		pauseAudioSource(FlxG.sound.music);
-		pauseAudioSource(vocals);
-		pauseAudioSource(vocalsPlayer);
-		pauseAudioSource(opponentVocals);
-	}
-
-	/** Pauses a source at the lime layer (channel and buffer kept; a paused source is silent). */
-	function pauseAudioSource(snd:FlxSound):Void
-	{
-		if (snd == null || !snd.exists) return;
-
-		@:privateAccess
-		var source = FlxSound.getAudioSource(snd._channel);
-
-		if (source != null)
-		{
-			try
-			{
-				source.pause();
-			}
-			catch (e:Dynamic) {}
-		}
-	}
-
-	/**
-	 * Seeks a track back to zero and resumes it (reusing the existing AudioSource, no new channel).
- * Falls back to stop+play when no live channel is found.
-	 */
-	function seekAudioToZero(snd:FlxSound):Void
-	{
-		if (snd == null || !snd.exists) return;
-
-		@:privateAccess
-		var source = FlxSound.getAudioSource(snd._channel);
-
-		if (source != null)
-		{
-			try
-			{
-				source.currentTime = 0;
-				source.play();
-				return;
-			}
-			catch (e:Dynamic) {}
-		}
-
-		try { snd.stop(); } catch (e:Dynamic) {}
-		try { snd.play(); } catch (e:Dynamic) {}
-	}
-
-	/** Countdown finished: restore the volume from zero and start playback for real. */
-	function resumeSongAudio():Void
-	{
-		if (FlxG.sound.music != null && FlxG.sound.music.exists)
-		{
-			seekAudioToZero(FlxG.sound.music);
-		}
-		else
-		{
-			// Fallback: if pre-buffering failed, use the normal playback path
-			try { FlxG.sound.playMusic(Paths.inst(PlayState.SONG.song), 1, false); } catch (e:Dynamic) {}
-		}
-
-		seekAudioToZero(vocals);
-		seekAudioToZero(vocalsPlayer);
-		seekAudioToZero(opponentVocals);
-
-		// After everything is back at zero, restore the volume with an 80ms fade-in
-		// that masks any leftover noise or leak from the seek/restart.
-		FlxG.sound.music.volume = 0;
-		vocals.volume = 0;
-		vocalsPlayer.volume = 0;
-		opponentVocals.volume = 0;
-
-		FlxTween.num(0, 1, 0.08, {
-			onComplete: function(t:FlxTween)
-			{
-				FlxG.sound.music.volume = 1;
-				vocals.volume = 1;
-				vocalsPlayer.volume = 1;
-				opponentVocals.volume = 1;
-			}
-		}, function(v:Float)
-		{
-			FlxG.sound.music.volume = v;
-			vocals.volume = v;
-			vocalsPlayer.volume = v;
-			opponentVocals.volume = v;
-		});
-
-		// The channel already exists, so just re-apply the pitch
-		vocals.pitch = playbackRate;
-		vocalsPlayer.pitch = playbackRate;
-		opponentVocals.pitch = playbackRate;
-	}
-
 	function startSong():Void
 	{
 		startingSong = false;
@@ -4075,12 +3956,17 @@ class PlayState extends MusicBeatState
 		lastReportedPlayheadPosition = 0;
 
 		SeiunMenuState.markMenuMusicStopped();
-		resumeSongAudio();
+		// Stock PE 0.6.3 start: the song channel is created here.
+		// The old muted pre-buffer workaround is unnecessary now that song audio streams natively.
+		FlxG.sound.playMusic(Paths.inst(PlayState.SONG.song), 1, false);
 		FlxG.sound.music.pitch = playbackRate;
 		// Remember which FlxSound owns this callback so destroy() can detach it.
 		_songMusic = FlxG.sound.music;
 		FlxG.sound.music.onComplete = onMusicComplete;
 		songStartTicks = FlxG.game.ticks;
+		vocals.play();
+		vocalsPlayer.play();
+		opponentVocals.play();
 
 		if(startOnTime > 0)
 		{
@@ -4233,10 +4119,6 @@ class PlayState extends MusicBeatState
 		FlxG.sound.list.add(vocalsPlayer);
 		FlxG.sound.list.add(opponentVocals);
 		FlxG.sound.list.add(new FlxSound().loadEmbedded(Paths.inst(PlayState.SONG.song)));
-
-		// Pre-buffer the song audio: play it muted once during loading and stop it, forcing PCM decoding and
-		// OpenAL buffer upload (very noticeable on mp3) so the first playback at countdown end does not stall.
-		prebufferSongAudio();
 
 		notes = new NoteGroup();
 		sustainNotes = new FlxTypedGroup<Note>(); // Empty group for Lua compatibility
