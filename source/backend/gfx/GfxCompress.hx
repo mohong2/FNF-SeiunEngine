@@ -346,6 +346,11 @@ class GfxCompress
 			{
 				job.failed = true;
 			}
+			// The encoder is the last reader of these pixels. Dropping the reference
+			// here is what lets the CPU copy actually die once the bitmap releases it;
+			// anything that still points at the job (the restore closure, a queued
+			// result) must never resurrect the full RGBA buffer.
+			job.source = null;
 			job.elapsedMs = (Timer.stamp() - started) * 1000.0;
 			if (verboseTrace)
 			{
@@ -399,10 +404,17 @@ class GfxCompress
 			if (job.failed || job.graphic.bitmap != job.bitmap)
 			{
 				failed++;
+				job.graphic = null;
+				job.bitmap = null;
 				continue;
 			}
-			var captured = job;
-			var decode = function():BitmapData return decodeToBitmap(captured.result, captured.width, captured.height);
+			// Capture the payload and its dimensions only. Capturing the job itself
+			// would pin `source` - the whole RGBA pixel buffer - for as long as the
+			// restore closure lives, i.e. for the whole lifetime of the bitmap.
+			var payload:Bytes = job.result;
+			var payloadWidth:Int = job.width;
+			var payloadHeight:Int = job.height;
+			var decode = function():BitmapData return decodeToBitmap(payload, payloadWidth, payloadHeight);
 			if (job.bitmap.setCompressedRGBA(job.result, format, decode))
 			{
 				installed++;
@@ -424,6 +436,8 @@ class GfxCompress
 			{
 				failed++;
 			}
+			job.graphic = null;
+			job.bitmap = null;
 		}
 
 		encodedPixels += pixels;
