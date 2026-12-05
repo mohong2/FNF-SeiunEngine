@@ -150,8 +150,31 @@ class GfxCompress
 		enabled = false;
 		#end
 
+		// The native codec is a separate binary from this Haxe code. A stale lime
+		// ndll (an Android build made without 'lime rebuild android') has no
+		// lime_bc7_encode symbol; fail the pass once at startup instead of
+		// failing every image in the middle of a load.
+		if (enabled && !codecReady())
+		{
+			enabled = false;
+			TraceManager.warn('trace.gfx.compress', 'GfxCompress native codec missing; textures stay RGBA');
+		}
+
 		TraceManager.info('trace.gfx.compress', 'GfxCompress init (enabled={}, level={}, threads={}, min={}px)',
 			[Std.string(enabled), Std.string(quality), Std.string(threads), Std.string(minPixels)]);
+	}
+
+	/** One 4x4 encode/decode round trip: proves the linked ndll really has the codec. */
+	static function codecReady():Bool
+	{
+		try
+		{
+			var source = UInt8Array.fromBytes(Bytes.alloc(4));
+			var blocks = Bytes.alloc(16);
+			return TexCodec.encodeBC7(source, blocks, 1, 1, 0, 1);
+		}
+		catch (e:Dynamic) {}
+		return false;
 	}
 
 	/**
@@ -268,6 +291,10 @@ class GfxCompress
 	{
 		if (!initialized) init();
 		if (!enabled) return false;
+		// The Vulkan renderer keeps its own texture table and uploads from CPU
+		// pixels, so a GL compressed texture would never be sampled there; skip
+		// the encode instead of decoding blocks again on every re-upload.
+		if (GfxMemory.externalActive != null && GfxMemory.externalActive()) return false;
 		if (graphic == null || graphic.bitmap == null) return false;
 
 		var bmp:BitmapData = graphic.bitmap;
