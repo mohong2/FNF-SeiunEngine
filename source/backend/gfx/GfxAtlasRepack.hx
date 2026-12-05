@@ -76,6 +76,14 @@ class GfxAtlasRepack
 	public static var minSavedRatio:Float = 0.05;
 	public static var padding:Int = 2;
 	public static var maxDim:Int = 16384;
+	/**
+	 * Load-time budget: skip the repack when alphaBounds() would have to visit more
+	 * source pixels than this. Repack is a memory optimisation, but for large sheets
+	 * (a character atlas with hundreds of overlapping frames) the scan costs close to
+	 * a second of song-load time for a few percent of VRAM. 0 disables the cap and
+	 * restores the old always-repack behaviour (FNF_GFX_ATLAS_REPACK_MAX_SCAN=0).
+	 */
+	public static var maxScanPixels:Float = 8000000;
 	static var checked:Bool = false;
 	static var verifyRebuild:Bool = false;
 	static var lastError:String = '';
@@ -91,6 +99,12 @@ class GfxAtlasRepack
 		if (bmp.image == null || bmp.image.buffer == null || bmp.image.buffer.data == null) return skip(graphic, 'no_cpu_buffer');
 		if (frames.frames == null || frames.frames.length == 0) return null;
 		if (bmp.width <= 0 || bmp.height <= 0) return null;
+
+		// The frame-rect scan below is this repack's dominant cost; bail out before it
+		// when the sheet is big enough for that cost to dominate the load budget.
+		var scanPixels:Float = estimateScanPixels(frames);
+		if (maxScanPixels > 0 && scanPixels > maxScanPixels)
+			return skip(graphic, 'scan_cost:' + Std.string(Math.round(scanPixels)));
 
 		var oldBmp:BitmapData = bmp;
 		var beforeW:Int = bmp.width;
@@ -762,9 +776,22 @@ class GfxAtlasRepack
 			padding = envInt('FNF_GFX_ATLAS_REPACK_PADDING', padding, 0);
 			maxDim = envInt('FNF_GFX_ATLAS_REPACK_MAX_DIM', maxDim, 1);
 			verifyRebuild = Sys.getEnv('FNF_GFX_ATLAS_REPACK_VERIFY') == '1';
+			maxScanPixels = envFloat('FNF_GFX_ATLAS_REPACK_MAX_SCAN', maxScanPixels, 0);
 			#end
 		}
 		return enabled;
+	}
+
+	/** Pixels alphaBounds() visits for this frame list: the repack's dominant load-time cost. */
+	static function estimateScanPixels(frames:FlxAtlasFrames):Float
+	{
+		var total:Float = 0;
+		for (frame in frames.frames)
+		{
+			if (frame == null || frame.frame == null) continue;
+			total += frame.frame.width * frame.frame.height;
+		}
+		return total;
 	}
 
 	static function envInt(name:String, fallback:Int, minimum:Int):Int
@@ -775,6 +802,19 @@ class GfxAtlasRepack
 		{
 			var parsed:Null<Int> = Std.parseInt(raw);
 			if (parsed != null && parsed >= minimum) return parsed;
+		}
+		#end
+		return fallback;
+	}
+
+	static function envFloat(name:String, fallback:Float, minimum:Float):Float
+	{
+		#if sys
+		var raw:String = Sys.getEnv(name);
+		if (raw != null && raw.length > 0)
+		{
+			var parsed:Null<Float> = Std.parseFloat(raw);
+			if (parsed != null && !Math.isNaN(parsed) && parsed >= minimum) return parsed;
 		}
 		#end
 		return fallback;
