@@ -1,7 +1,5 @@
 package backend.gfx;
 
-import backend.gfx.GfxAtlasRepack.GfxRepackPlan;
-import backend.gfx.GfxPalette.GfxPalettePlan;
 import flixel.FlxG;
 import flixel.FlxState;
 import flixel.graphics.FlxGraphic;
@@ -9,7 +7,6 @@ import haxe.Timer;
 import lime.graphics.opengl.GL;
 import openfl.display.BitmapData;
 import openfl.display3D.Context3D;
-import openfl.geom.Rectangle;
 import openfl.media.Sound;
 import mohong.TraceManager;
 import Paths;
@@ -42,7 +39,7 @@ private typedef GfxStatEntry = {
 	dropped:Bool,
 	textured:Bool,
 	opaque:Bool,
-	palette:Bool
+	compressed:Bool
 };
 
 private typedef CommitStats = {
@@ -85,7 +82,7 @@ class GfxMemory
 	 * after-draw queue means the first gameplay frames visibly drain hundreds of
 	 * megabytes (and hitch while they do it). A commit is only run where the
 	 * loader has finished post-processing a graphic, so it cannot race the atlas
-	 * crop/repack/palette stages.
+	 * compression and upload stages.
 	 *
 	 * FNF_GFX_COMMIT=0 turns it off (bisecting / comparison runs).
 	 */
@@ -134,8 +131,6 @@ class GfxMemory
 	static var sweepCounter:Int = 0;
 	static var opaqueRGBChecked:Bool = false;
 	static var opaqueRGBOn:Bool = true;
-	static var croppedProbe:BitmapData = null;
-	static var paletteRestoreChecked:Bool = false;
 
 	public static var enabled(get, never):Bool;
 
@@ -238,8 +233,7 @@ class GfxMemory
 	{
 		if (installed) return;
 		installed = true;
-		GfxPalette.init();
-		FlxG.signals.preDraw.add(onPreDrawPalette);
+		GfxCompress.init();
 		FlxG.signals.postDraw.add(onPostDraw);
 		// preStateSwitch fires while the outgoing state and its bitmap cache still
 		// exist; preStateCreate/postStateSwitch bracket the new state's create().
@@ -255,14 +249,11 @@ class GfxMemory
 	 * Attach a reload source to a freshly cached graphic. Safe to call more than
 	 * once; the first source wins so aliases cannot overwrite the real path.
 	 */
-	public static function attach(graphic:FlxGraphic, ?source:String, ?region:Rectangle):Void
+	public static function attach(graphic:FlxGraphic, ?source:String):Void
 	{
 		if (graphic == null || graphic.bitmap == null) return;
-		if (region == null && graphic.gfxCropRect != null) region = graphic.gfxCropRect;
 
 		var bmp = graphic.bitmap;
-		var plan:GfxRepackPlan = cast graphic.gfxRepackPlan;
-		if (plan != null && (bmp.width != plan.canvasW || bmp.height != plan.canvasH)) plan = null;
 
 		if (!bmp.restorable)
 		{
@@ -270,29 +261,11 @@ class GfxMemory
 			if (sourceKey == null || sourceKey.length == 0) sourceKey = graphic.key;
 			if (sourceKey == null || sourceKey.length == 0) return;
 
-			var crop:Rectangle = region != null ? new Rectangle(region.x, region.y, region.width, region.height) : null;
-			var size:Float = plan != null ? bmp.width * bmp.height * 4
-				: (crop != null ? crop.width * crop.height * 4 : bmp.width * bmp.height * 4);
+			var size:Float = bmp.width * bmp.height * 4;
 			bmp.setCPURestore(function()
 			{
 				var started:Float = Timer.stamp();
-				var fresh:BitmapData = null;
-				if (plan != null)
-				{
-					// L2b: decode the original, apply the recorded crop, then copy
-					// the plan's fixed cells. Packing is never re-run here.
-					fresh = GfxAtlasRepack.restore(sourceKey, plan);
-				}
-				else
-				{
-					fresh = GfxSource.load(sourceKey);
-					if (fresh != null && crop != null)
-					{
-						var cropped = cropBitmap(fresh, crop);
-						if (cropped != fresh) fresh.dispose();
-						fresh = cropped;
-					}
-				}
+				var fresh:BitmapData = GfxSource.load(sourceKey);
 				if (fresh == null)
 				{
 					restoreFailTotal++;
@@ -313,17 +286,9 @@ class GfxMemory
 				return fresh;
 			});
 
-			if (plan != null || crop != null)
-			{
-				#if sys
-				if (Sys.getEnv('FNF_GFX_SELFTEST') == '1') croppedProbe = bmp;
-				#end
-			}
-
-			// L1a: prove the image is opaque once, then let BitmapData allocate a
-			// 3-byte RGB texture (BGRA upload rows, alpha dropped by the driver).
-			// A palette graphic already has its own index texture decision.
-			if (!bmp.paletteApplied && useOpaqueRGB())
+			// Load-time compression supersedes the opaque-RGB scan: a compressed
+			// texture already carries alpha, so the scan would be wasted work.
+			if (!GfxCompress.maybeQueue(graphic) && useOpaqueRGB())
 			{
 				var scanStarted:Float = Timer.stamp();
 				try bmp.enableOpaqueTexture() catch (e:Dynamic) {}
@@ -332,39 +297,7 @@ class GfxMemory
 			}
 		}
 
-		#if sys
-		// Deterministic palette restore check: do it on the first palette graphic
-		// that gets a reload callback, not on whichever image happens to be
-		// dropped first (that is timing-dependent).
-		if (bmp.paletteApplied && !paletteRestoreChecked && Sys.getEnv('FNF_GFX_PALETTE_VERIFY') == '1')
-		{
-			paletteRestoreChecked = true;
-			var plan:GfxPalettePlan = cast bmp.palettePlan;
-			var ctx = FlxG.stage != null ? FlxG.stage.context3D : null;
-			var valid:Bool = false;
-			if (ctx != null && plan != null)
-			{
-				try
-				{
-					bmp.getTexture(ctx);
-					var dropped:Bool = bmp.dropCPU();
-					var restored:Bool = dropped && bmp.restoreCPU();
-					valid = restored && GfxPalette.validateRestore(bmp, plan);
-					if (restored) bmp.dropCPU();
-				}
-				catch (e:Dynamic) { valid = false; }
-			}
-			Sys.println('[GfxPalette] self-test restore ' + (valid ? 'OK' : 'FAILED') + ' ' + Std.string(bmp.width) + 'x' + Std.string(bmp.height));
-		}
-		#end
-
-		if (graphic.key != null && eligible(bmp))
-		{
-			note(graphic.key);
-			// Plain images and late loads are converted before the next draw.
-			// Atlases already ran GfxPalette.apply() from Paths.finishAtlas().
-			if (!bmp.paletteApplied) GfxPalette.queueGraphic(graphic);
-		}
+		if (graphic.key != null && eligible(bmp)) note(graphic.key);
 	}
 
 	/** Record one synchronous image decode for the current state's load report. */
@@ -411,7 +344,6 @@ class GfxMemory
 		pending = new Map();
 		// Keep the sweep cadence: resetting the counter made every state switch drop
 		// the whole cache again, which is what started the decode loop.
-		GfxPalette.clearQueue();
 	}
 
 	/**
@@ -434,10 +366,10 @@ class GfxMemory
 	}
 
 	/**
-	 * Commit every loaded graphic now: apply the palette decision, upload the
-	 * texture and release the CPU pixels. Called at load boundaries (after a
+	 * Commit every loaded graphic now: wait for the load-time encoders, upload
+	 * the texture and release the CPU pixels. Called at load boundaries (after a
 	 * boot preload item, after a state's create) where the loader has already
-	 * finished crop/repack/palette, so it can never race those stages.
+	 * finished decoding, so it can never race a bitmap that is still being read.
 	 *
 	 * Returns false when there is no GL context (the lazy queue then keeps the
 	 * graphics for the normal after-draw path).
@@ -448,13 +380,11 @@ class GfxMemory
 		var ctx:Context3D = FlxG.stage != null ? FlxG.stage.context3D : null;
 		if (ctx == null && !externalOn()) return false;
 
-		var started:Float = Timer.stamp();
-		var paletted:Int = 0;
-		try paletted = GfxPalette.flushQueue() catch (e:Dynamic)
-		{
-			TraceManager.warn('trace.gfx.commitPalette', 'GfxPalette flush failed: {}', [Std.string(e)]);
-		}
+		// Encoding runs on the load-time worker; a commit is the one place that
+		// waits for it, so the uploads below can use the compressed blocks.
+		GfxCompress.flush();
 
+		var started:Float = Timer.stamp();
 		var stats:CommitStats = {uploaded: 0, dropped: 0, failed: 0, skipped: 0, bytes: 0};
 		var seen:Map<FlxGraphic, Bool> = new Map();
 		@:privateAccess
@@ -494,7 +424,6 @@ class GfxMemory
 			#end
 		}
 		var line:String = 'reason=' + reason
-			+ ' palette=' + Std.string(paletted)
 			+ ' uploads=' + Std.string(stats.uploaded)
 			+ ' drops=' + Std.string(stats.dropped)
 			+ ' freedMB=' + mb(stats.bytes)
@@ -502,7 +431,7 @@ class GfxMemory
 			+ ' skipped=' + Std.string(stats.skipped)
 			+ ' ms=' + round1(elapsed)
 			+ ' cpuResidentMB=' + mb(residentBytes());
-		if (paletted > 0 || stats.uploaded > 0 || stats.dropped > 0 || stats.failed > 0)
+		if (stats.uploaded > 0 || stats.dropped > 0 || stats.failed > 0)
 		{
 			TraceManager.info('trace.gfx.commit', 'GfxCommit ' + line);
 			#if sys
@@ -525,7 +454,6 @@ class GfxMemory
 		if (ctx == null && !externalOn()) return;
 
 		var started:Float = Timer.stamp();
-		try GfxPalette.flushQueue() catch (e:Dynamic) {}
 		var stats:CommitStats = {uploaded: 0, dropped: 0, failed: 0, skipped: 0, bytes: 0};
 		var seen:Map<FlxGraphic, Bool> = new Map();
 		var remove:Array<String> = [];
@@ -571,6 +499,9 @@ class GfxMemory
 		var bmp:BitmapData = graphic.bitmap;
 		if (bmp.cpuReleased) return COMMIT_DONE;
 		if (!bmp.hasCPU || !bmp.restorable || !eligible(bmp)) return COMMIT_DONE;
+		// The load-time encoder has not installed the blocks yet; uploading RGBA
+		// now would be thrown away on the next draw. Keep the key queued.
+		if (GfxCompress.isPending(bmp)) return COMMIT_RETRY;
 
 		var limit:Int = gpuMaxTextureSize(ctx);
 		if (limit > 0 && (bmp.width > limit || bmp.height > limit))
@@ -598,7 +529,7 @@ class GfxMemory
 		if (drop(bmp))
 		{
 			stats.dropped++;
-			stats.bytes += bmp.paletteApplied ? bmp.width * bmp.height * 3 : bmp.width * bmp.height * 4;
+			stats.bytes += bmp.width * bmp.height * 4;
 		}
 		else
 		{
@@ -618,7 +549,7 @@ class GfxMemory
 			var graphic = FlxG.bitmap._cache.get(key);
 			if (graphic == null || graphic.bitmap == null || seen.exists(graphic)) continue;
 			seen.set(graphic, true);
-			if (graphic.bitmap.hasCPU) total += graphic.bitmap.width * graphic.bitmap.height * 4;
+			if (graphic.bitmap.hasCPU) total += graphic.bitmap.storedBytes;
 		}
 		return total;
 	}
@@ -683,42 +614,17 @@ class GfxMemory
 	}
 
 
-	static function cropBitmap(source:BitmapData, region:Rectangle):BitmapData
-	{
-		return GfxAtlasCrop.cropRaw(source, region);
-	}
-
 	static function drop(bmp:BitmapData):Bool
 	{
-		// Palette bitmaps keep their index bytes (w*h) for texture/restore, so only
-		// the 3 RGBA bytes per pixel are actually released.
-		var bytes:Float = bmp.paletteApplied ? bmp.width * bmp.height * 3 : bmp.width * bmp.height * 4;
+		// The encoder is still reading these pixels on its own thread.
+		if (GfxCompress.isPending(bmp)) return false;
+		// A compressed bitmap keeps its block payload (w*h bytes) for restore, so
+		// only the RGBA pixels are actually released here.
+		var bytes:Float = bmp.width * bmp.height * 4;
 		// A renderer with its own texture table releases the pixels while it
 		// uploads; dropCPU() would ask for a GL texture that does not exist.
 		var released:Bool = externalOn() ? bmp.cpuReleased : bmp.dropCPU();
 		if (!released) return false;
-		#if sys
-		if (croppedProbe == bmp && Sys.getEnv('FNF_GFX_SELFTEST') == '1')
-		{
-			croppedProbe = null;
-			var w:Int = bmp.width;
-			var h:Int = bmp.height;
-			var ok:Bool = bmp.restoreCPU();
-			Sys.println('[GfxMemory] self-test cropped restore ' + (ok ? 'OK' : 'FAILED') + ' ' + Std.string(w) + 'x' + Std.string(h));
-			if (ok) bmp.dropCPU();
-		}
-		#end
-		#if sys
-		if (!paletteRestoreChecked && bmp.paletteApplied && Sys.getEnv('FNF_GFX_PALETTE_VERIFY') == '1')
-		{
-			paletteRestoreChecked = true;
-			var plan:GfxPalettePlan = cast bmp.palettePlan;
-			var restored:Bool = bmp.restoreCPU();
-			var valid:Bool = restored && plan != null && GfxPalette.validateRestore(bmp, plan);
-			Sys.println('[GfxPalette] self-test restore ' + (valid ? 'OK' : 'FAILED') + ' ' + Std.string(bmp.width) + 'x' + Std.string(bmp.height));
-			if (valid) bmp.dropCPU();
-		}
-		#end
 		releasedCountTotal++;
 		releasedBytesTotal += bytes;
 		if (releasedCountTotal == 1)
@@ -745,6 +651,7 @@ class GfxMemory
 
 	static function onPreStateSwitch():Void
 	{
+		GfxPrefetch.reportUsage();
 		if (!stateStatsEnabled) return;
 		emitState('leave', (Timer.stamp() - stateStartedAt) * 1000);
 	}
@@ -769,7 +676,7 @@ class GfxMemory
 	{
 		stateLoadMs = (Timer.stamp() - stateCreateStartedAt) * 1000;
 		// Every state's create() runs before its first draw. Committing here means
-		// the palette decision, texture upload and CPU release all happen while the
+		// the compression wait, texture upload and CPU release all happen while the
 		// transition/loading screen still owns the frame, so gameplay starts at its
 		// steady-state memory instead of draining it visibly for the first seconds.
 		if (commitOn() && isCommitState(stateName))
@@ -786,7 +693,7 @@ class GfxMemory
 	static function isCommitState(name:String):Bool
 	{
 		if (name == null) return true;
-		return name.indexOf('CrashCatcherState') < 0 && name.indexOf('GfxPaletteProbeState') < 0;
+		return name.indexOf('CrashCatcherState') < 0;
 	}
 
 	static inline function typeName(value:Dynamic):String
@@ -821,8 +728,8 @@ class GfxMemory
 		var dropped:Float = 0;
 		var gpu:Float = 0;
 		var rgbCount:Int = 0;
-		var paletteCount:Int = 0;
-		var paletteSaved:Float = 0;
+		var compressedCount:Int = 0;
+		var compressedSaved:Float = 0;
 		for (entry in entries)
 		{
 			decoded += entry.bytes;
@@ -830,10 +737,10 @@ class GfxMemory
 			if (entry.dropped) dropped += entry.bytes;
 			if (entry.textured) gpu += entry.gpuBytes;
 			if (entry.opaque) rgbCount++;
-			if (entry.palette)
+			if (entry.compressed)
 			{
-				paletteCount++;
-				paletteSaved += entry.rgbaBytes - entry.bytes;
+				compressedCount++;
+				if (entry.rgbaBytes > entry.bytes) compressedSaved += entry.rgbaBytes - entry.bytes;
 			}
 		}
 
@@ -866,8 +773,8 @@ class GfxMemory
 			+ ' images=' + Std.string(entries.length)
 			+ ' decodedMB=' + mb(decoded)
 			+ ' rgbaMB=' + mb(rgba)
-			+ ' paletteTextures=' + Std.string(paletteCount)
-			+ ' paletteSavedMB=' + mb(paletteSaved)
+			+ ' compressedTextures=' + Std.string(compressedCount)
+			+ ' compressedSavedMB=' + mb(compressedSaved)
 			+ ' cpuResidentMB=' + mb(decoded - dropped)
 			+ ' cpuDroppedMB=' + mb(dropped)
 			+ ' gpuMB=' + mb(gpu)
@@ -882,6 +789,7 @@ class GfxMemory
 			+ ' audioLoadCount=' + Std.string(stateAudioCount)
 			+ ' restoreMs=' + round1(stateRestoreMs)
 			+ ' restoreCount=' + Std.string(stateRestoreCount)
+			+ ' compress=' + GfxCompress.statsLine()
 			+ ' opaqueScanMs=' + round1(stateOpaqueScanMs)
 			+ ' opaqueScanCount=' + Std.string(stateOpaqueCount)
 			+ ' stateMs=' + round1(stateMs)
@@ -911,21 +819,13 @@ class GfxMemory
 			dropped: bmp.cpuReleased,
 			textured: textured,
 			opaque: bmp.opaqueTexture && gpuBytes > 0 && gpuBytes < bytes,
-			palette: bmp.paletteApplied
+			compressed: bmp.compressedApplied
 		});
 	}
 
 	static inline function round1(value:Float):String
 	{
 		return Std.string(Math.round(value * 10) / 10);
-	}
-
-	static function onPreDrawPalette():Void
-	{
-		try GfxPalette.onPreDraw() catch (e:Dynamic)
-		{
-			TraceManager.warn('trace.gfx.paletteQueue', 'GfxPalette queue error: {}', [Std.string(e)]);
-		}
 	}
 
 	static function onPostDraw():Void

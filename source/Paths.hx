@@ -20,9 +20,6 @@ import sys.FileSystem;
 import flixel.graphics.FlxGraphic;
 import haxe.Timer;
 import backend.gfx.GfxMemory;
-import backend.gfx.GfxAtlasCrop;
-import backend.gfx.GfxAtlasRepack;
-import backend.gfx.GfxPalette;
 import openfl.display.BitmapData;
 import haxe.Json;
 import backend.CompatEngine;
@@ -85,8 +82,30 @@ class Paths
 		var started:Float = Timer.stamp();
 		var bmp:BitmapData = BitmapData.fromFile(path);
 		if (bmp != null)
-			GfxMemory.recordDecode(path, bmp.width, bmp.height, (Timer.stamp() - started) * 1000);
+		{
+			var elapsedMs:Float = (Timer.stamp() - started) * 1000;
+			GfxMemory.recordDecode(path, bmp.width, bmp.height, elapsedMs);
+			traceMidSongDecode(path, bmp.width, bmp.height, elapsedMs);
+		}
 		return bmp;
+	}
+
+	/**
+	 * Dev trace: a PNG decode that happens during gameplay (after the load phase)
+	 * is exactly the mid-song hitch the load-time prefetch is meant to remove.
+	 * Enable with FNF_GFX_TRACE=1 and look for [GfxDecode] lines in stdout.
+	 */
+	static var decodeTraceEnabled:Null<Bool> = null;
+	static function traceMidSongDecode(path:String, width:Int, height:Int, elapsedMs:Float):Void
+	{
+		#if sys
+		if (decodeTraceEnabled == null) decodeTraceEnabled = Sys.getEnv('FNF_GFX_TRACE') == '1';
+		if (!decodeTraceEnabled) return;
+		var play = states.PlayState.instance;
+		if (play == null || !play.isSongStarted() || backend.gfx.GfxCompress.loadPhase) return;
+		Sys.println('[GfxDecode] ' + path + ' ' + Std.string(width) + 'x' + Std.string(height)
+			+ ' ' + Std.string(Math.round(elapsedMs)) + 'ms');
+		#end
 	}
 
 	/**
@@ -196,6 +215,17 @@ class Paths
 	{
 		if (dead == null || Lambda.count(dead) == 0) return;
 
+		// A bitmap whose blocks are still being encoded must keep its CPU pixels:
+		// the encoder reads them on another thread, and destroying the graphic here
+		// would free that buffer under it. The next purge takes it once installed.
+		var deferred:Array<FlxGraphic> = [];
+		for (g in dead.keys())
+		{
+			if (g != null && g.bitmap != null && backend.gfx.GfxCompress.isPending(g.bitmap)) deferred.push(g);
+		}
+		for (g in deferred) dead.remove(g);
+		if (Lambda.count(dead) == 0) return;
+
 		var bitmapKeys:Array<String> = [];
 		@:privateAccess
 		for (key in FlxG.bitmap._cache.keys())
@@ -277,14 +307,15 @@ class Paths
 		for (key in currentTrackedAssets.keys())
 		{
 			var obj = currentTrackedAssets.get(key);
-			if (obj != null && obj.useCount <= 0)
+			if (obj != null && obj.useCount <= 0 && !backend.gfx.GfxPrefetch.isPinned(obj))
 				deadObjects.set(obj, true);
 		}
 		@:privateAccess
 		for (key in FlxG.bitmap._cache.keys())
 		{
 			var obj = FlxG.bitmap._cache.get(key);
-			if (obj != null && obj.useCount <= 0 && !isFlxBarCacheKey(key))
+			if (obj != null && obj.useCount <= 0 && !isFlxBarCacheKey(key)
+				&& !backend.gfx.GfxPrefetch.isPinned(obj))
 				deadObjects.set(obj, true);
 		}
 
@@ -759,6 +790,47 @@ class Paths
 	}
 
 
+	/**
+	 * Resolve an image key to the file the runtime would decode, without loading
+	 * it. The prefetcher uses this to tell an image literal from a sound name,
+	 * and to read the PNG header for its pixel budget.
+	 */
+	static public function imagePath(key:String, ?library:String = null):String
+	{
+		if (key == null || key.length == 0) return null;
+
+		#if MODS_ALLOWED
+		var modFile:String = modsImages(key);
+		if (FileSystem.exists(modFile)) return modFile;
+		#end
+
+		var path:String = getPath('images/$key.png', IMAGE, library);
+		if (OpenFlAssets.exists(path, IMAGE)) return path;
+		var sharedTry:String = getLibraryPathForce('images/$key.png', 'shared');
+		if (OpenFlAssets.exists(sharedTry, IMAGE)) return sharedTry;
+
+		#if sys
+		var candidates:Array<String> = [];
+		if (library != null && library != 'preload' && library != 'default')
+			candidates.push('assets/$library/images/$key.png');
+		candidates.push(getPreloadPath('images/$key.png'));
+		candidates.push('assets/shared/images/$key.png');
+		for (candidate in candidates)
+		{
+			if (FileSystem.exists(candidate)) return candidate;
+		}
+		#end
+
+		return null;
+	}
+
+	/** Pre-load an image key when it resolves to a real file; null otherwise. */
+	static public function tryImage(key:String, ?library:String = null):FlxGraphic
+	{
+		if (imagePath(key, library) == null) return null;
+		return image(key, library);
+	}
+
 	static public function image(key:String, ?library:String = null, ?allowGPU:Bool = true):FlxGraphic
 	{
 		var bitmap:BitmapData = null;
@@ -981,22 +1053,6 @@ class Paths
 		Alphabet.clearAnimCache();
 	}
 
-	/**
-	 * Run the lossless atlas stages in order and attach the matching restore
-	 * descriptor. L2a (whole-atlas crop) remains the fallback: L2b only replaces
-	 * the bitmap when its plan validates, otherwise the cropped image is kept.
-	 */
-	static function finishAtlas(graphic:FlxGraphic, frames:FlxAtlasFrames):Void
-	{
-		if (graphic == null || frames == null) return;
-		var cropRect = GfxAtlasCrop.apply(graphic, frames, graphic.assetsKey);
-		GfxAtlasRepack.apply(graphic, frames, graphic.assetsKey);
-		// Palette runs on the final canvas, after crop/repack, so frame rects and
-		// UVs stay exactly where L2a/L2b put them. It falls back to RGBA per image.
-		GfxPalette.apply(graphic);
-		GfxMemory.attach(graphic, graphic.assetsKey, cropRect);
-	}
-
 	static public function getSparrowAtlas(key:String, ?library:String = null, ?allowGPU:Bool = true):FlxAtlasFrames
 	{
 		var cacheKey:String = key + '::' + (library != null ? library : '');
@@ -1023,7 +1079,6 @@ class Paths
 				return null;
 			}
 			var frames:FlxAtlasFrames = FlxAtlasFrames.fromSparrow(imageLoaded, xmlContent);
-			finishAtlas(imageLoaded, frames);
 			atlasFramesCache.set(cacheKey, frames);
 			return frames;
 		}
@@ -1095,7 +1150,6 @@ class Paths
 			try
 			{
 				var frames:FlxAtlasFrames = FlxAtlasFrames.fromTexturePackerJson(imageLoaded, json);
-				finishAtlas(imageLoaded, frames);
 				return frames;
 			}
 			catch (e:Dynamic)
@@ -1127,7 +1181,6 @@ class Paths
 		try
 		{
 			var frames:FlxAtlasFrames = FlxAtlasFrames.fromTexturePackerJson(imageLoaded, json);
-			finishAtlas(imageLoaded, frames);
 			return frames;
 		}
 		catch (e:Dynamic)
@@ -1255,12 +1308,10 @@ class Paths
 		}
 
 		var frames:FlxAtlasFrames = FlxAtlasFrames.fromSpriteSheetPacker(imageLoaded, (txtExists ? File.getContent(modsTxt(key)) : file('images/$key.txt', library)));
-		finishAtlas(imageLoaded, frames);
 		return frames;
 		#elseif sys
 		var imageLoaded:FlxGraphic = image(key, library);
 		var frames:FlxAtlasFrames = FlxAtlasFrames.fromSpriteSheetPacker(imageLoaded, file('images/$key.txt', library));
-		finishAtlas(imageLoaded, frames);
 		return frames;
 		#else
 		var txtContent:String = null;

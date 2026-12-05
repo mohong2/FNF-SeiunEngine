@@ -949,6 +949,13 @@ class PlayState extends MusicBeatState
 		// 这里把异常与调用栈写进 script_log.txt 再原样抛出, 不改变任何行为。
 		try {
 
+		// Everything decoded between here and the end of create() is still the
+		// loading screen: the first drawn frame is the countdown. Marking the
+		// phase lets the load-time compressor take the precache list, countdown
+		// sprites and prefetched script images too - generateSong() has already
+		// set startedCountdown internally, which would otherwise exempt them.
+		backend.gfx.GfxCompress.loadPhase = true;
+
 		// 引擎自带的 Flixel 鼠标光标：菜单（MainMenu/Freeplay/Mods/Pause）会把它打开，
 		// 而 PlayState 以前从没关掉过，于是自定义鼠标的模组会在游戏里同时看到两个光标。
 		// 0.6.3/0.7.3/1.0.4 的 PlayState 都不会显示它（那些版本的菜单也不打开它），
@@ -2293,13 +2300,42 @@ class PlayState extends MusicBeatState
 			}
 		}
 
+		// Load-time prefetch: images named by this song's scripts/chart are
+		// decoded and compressed now, so their first mid-song use is a cache hit
+		// instead of a PNG decode on the main thread.
+		var prefetchScripts:Array<String> = [];
+		#if LUA_ALLOWED
+		if (luaArray != null)
+		{
+			for (script in luaArray)
+			{
+				if (script != null && script.scriptName != null && script.scriptName.length > 0)
+					prefetchScripts.push(script.scriptName);
+			}
+		}
+		#end
+		#if HSCRIPT_ALLOWED
+		if (hscriptArray != null)
+		{
+			for (script in hscriptArray)
+			{
+				if (script == null || script.scriptName == null || script.scriptName == '<inline>') continue;
+				var scriptDir:String = script.scriptDir;
+				if (scriptDir == null) scriptDir = '';
+				else if (scriptDir.length > 0 && !scriptDir.endsWith('/')) scriptDir += '/';
+				prefetchScripts.push(scriptDir + script.scriptName);
+			}
+		}
+		#end
+		backend.gfx.GfxPrefetch.prefetchSong(prefetchScripts, SONG != null ? SONG.events : null);
+
 		initHitsound();
 
 		Paths.clearUnusedMemory();
 
 		// Load-time residency commit. This is the last point where every graphic
-		// loaded for the song is complete (atlas crop/repack/palette included) and
-		// still inside the blocking create(), i.e. behind the transition.
+		// loaded for the song is complete (BC7 encode included) and still inside
+		// the blocking create(), i.e. behind the transition.
 		//
 		// It must run BEFORE the full GC below so the freed buffers are already
 		// garbage when the load boundary collects; the state boundary then schedules
@@ -2334,8 +2370,10 @@ class PlayState extends MusicBeatState
 			GcState.collect();
 		#end
 
+		backend.gfx.GfxCompress.loadPhase = false;
 		CustomFadeTransition.nextCamera = camOther;
 		} catch (e:Dynamic) {
+			backend.gfx.GfxCompress.loadPhase = false;
 			backend.ScriptLog.write('state', 'create() THREW: ' + Std.string(e));
 			backend.ScriptLog.write('state', 'stack: ' + haxe.CallStack.toString(haxe.CallStack.exceptionStack()));
 			throw e;
@@ -5599,7 +5637,7 @@ class PlayState extends MusicBeatState
 	var startedCountdown:Bool = false;
 	var canPause:Bool = true;
 
-	/** True once the countdown has started: mid-song asset loads must not run the palette scan. */
+	/** True once the countdown has started: mid-song asset loads must not be compressed. */
 	public function isSongStarted():Bool
 		return startedCountdown;
 

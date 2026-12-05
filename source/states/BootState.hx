@@ -285,12 +285,6 @@ class BootState extends MusicBeatState
 
 		#if sys
 		if (Sys.getEnv('FNF_GFX_CAPS') == '1') backend.gfx.GfxCaps.logOnce();
-		var paletteProbe:String = Sys.getEnv('FNF_GFX_PALETTE_TEST');
-		if (paletteProbe != null && paletteProbe.length > 0)
-		{
-			FlxG.switchState(new states.GfxPaletteProbeState(paletteProbe));
-			return;
-		}
 		#end
 		FlxG.cameras.bgColor = FlxColor.BLACK;
 		FlxG.mouse.visible = false; // TestBuildNoticeState turns the cursor back on.
@@ -1133,9 +1127,9 @@ class BootState extends MusicBeatState
 		if (haxe.Timer.stamp() - jobStart > 0.040)
 			workCooldown = 1;
 
-		// The item just loaded is complete (atlas crop/repack/palette included), so
-		// this is the first safe point to settle it: palette decision, GPU upload and
-		// CPU release happen now, while the loading screen owns the frame. Without
+		// The item just loaded is complete (BC7 encode included), so this is the
+		// first safe point to settle it: GPU upload and CPU release happen now,
+		// while the loading screen owns the frame. Without
 		// this, every preloaded graphic stays CPU-resident until it is first drawn
 		// on the title/menu, and the heap visibly drains there instead.
 		//
