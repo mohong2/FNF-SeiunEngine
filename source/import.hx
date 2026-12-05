@@ -35,6 +35,14 @@ using StringTools;
 #if (!server_build && !macro)
 import Paths;
 
+// The Discord wrapper is a module sub-type (`Discord.hx` declares `DiscordClient`), so an
+// unqualified `DiscordClient` does not resolve by itself. Inject it once for every module, the
+// same way Psych's root import.hx does; the online/editor states only compile these calls under
+// #if DISCORD_ALLOWED anyway.
+#if DISCORD_ALLOWED
+import Discord.DiscordClient;
+#end
+
 import flixel.system.FlxSound;
 import flixel.FlxG;
 import flixel.FlxSprite;

@@ -18,7 +18,7 @@ runs:
     - name: Resolve haxelib paths
       uses: ./.github/actions/haxelib-path
       with:
-        libs: hxcpp lime discord_rpc
+        libs: hxcpp lime
 
     # A wrong fork revision is invisible to the Haxe build and only explodes in C++, so
     # every lane checks the installed forks before it compiles anything.
@@ -67,12 +67,6 @@ runs:
         find "$HAXELIB_HXCPP_PATH" -path '*/thirdparty/zlib-*/zutil.h' -exec sed -i.bak '/# *define fdopen(fd,mode) NULL/d' {} +
         find "$HAXELIB_HXCPP_PATH" -path '*/thirdparty/zlib-*/zutil.h.bak' -delete
         ! grep -rq 'define fdopen(fd,mode) NULL' "$HAXELIB_HXCPP_PATH"
-
-    - name: Init discord_rpc submodules
-      shell: bash
-      run: |
-        cd "$HAXELIB_DISCORD_RPC_PATH"
-        git submodule update --init --recursive
 
     - name: Apply iOS template patches
       shell: bash

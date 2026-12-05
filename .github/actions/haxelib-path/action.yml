@@ -8,7 +8,7 @@ description: >-
 
 inputs:
   libs:
-    description: 'Space-separated haxelib library names to resolve, e.g. "hxcpp lime discord_rpc"'
+    description: 'Space-separated haxelib library names to resolve, e.g. "hxcpp lime"'
     required: true
   required:
     description: 'Fail the step when a library cannot be resolved ("true"/"false")'
@@ -43,7 +43,7 @@ runs:
             echo "::warning::haxelib libpath $lib did not resolve to a directory; skipping"
             continue
           fi
-          # hxcpp -> HAXELIB_HXCPP_PATH, discord_rpc -> HAXELIB_DISCORD_RPC_PATH
+          # hxcpp -> HAXELIB_HXCPP_PATH, lime -> HAXELIB_LIME_PATH
           var="HAXELIB_$(printf '%s' "$lib" | tr 'a-z' 'A-Z' | tr '-' '_')_PATH"
           echo "$var=$dir" >> "$GITHUB_ENV"
           echo "$var=$dir"

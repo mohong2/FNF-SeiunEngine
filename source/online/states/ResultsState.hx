@@ -7,9 +7,9 @@ import flixel.effects.FlxFlicker;
 import sys.FileSystem;
 import Character; // engine declares Character in the root package (source/Character.hx)
 import openfl.Lib;
-// `DiscordClient` is injected by the root `source/import.hx` under `#if DISCORD_ALLOWED`; that
-// file is left untouched here, so import the engine spelling `Discord.DiscordClient`
-// (source/editors/ChartingState.hx:7) explicitly.
+// `DiscordClient` is a sub-type of the root `Discord` module and is also injected by
+// `source/import.hx` under `#if DISCORD_ALLOWED`; the explicit import keeps this file readable
+// on its own and matches the other engine states.
 import Discord.DiscordClient;
 import online.util.OnlineLang;
 

@@ -133,4 +133,8 @@ These upstream libraries are intentionally not vendored: `away3d`, `feathersui`
 (`online/s3d/**`), `lumod`, `actuate`, `compiletime`, `interpret` (s3d, `online/gui/import.hx`,
 `Deflection`), `SScript` (the engine already ships `hscript-seiun`), `yagp` (GIF avatars),
 `UnRAR` (used only under upstream's `#if RAR_SUPPORTED`, which this engine does not define),
-`grig.audio`, `funkin.vis`, and `hxdiscord_rpc`. No `#if` placeholders are added for them.
+`grig.audio`, and `funkin.vis`. No `#if` placeholders are added for them.
+
+`hxdiscord_rpc` is not vendored either: the engine installs haxelib release 1.3.0 (see
+`Project.xml` and `hmm.json`), which ships its own discord-rpc and rapidjson sources, so no
+submodule checkout is needed.

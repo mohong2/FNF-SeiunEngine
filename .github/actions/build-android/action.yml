@@ -42,7 +42,7 @@ runs:
     - name: Resolve haxelib paths
       uses: ./.github/actions/haxelib-path
       with:
-        libs: hxcpp lime discord_rpc
+        libs: hxcpp lime
 
     # A wrong fork revision is invisible to the Haxe build and only explodes in C++, so
     # every lane checks the installed forks before it compiles anything.
@@ -92,12 +92,6 @@ runs:
       shell: pwsh
       run: |
         "$env:ANDROID_SDK`n$env:ANDROID_NDK_ROOT`n$env:JAVA_HOME" | haxelib run lime setup android
-
-    - name: Init discord_rpc submodules
-      shell: pwsh
-      run: |
-        cd "$env:HAXELIB_DISCORD_RPC_PATH"
-        git submodule update --init --recursive
 
     - name: Apply Android template patches
       shell: pwsh

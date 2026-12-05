@@ -51,6 +51,9 @@
 	<define name="TOUCH_CONTROLS" if="android || ios" />
 
 	<define name="MODS_ALLOWED" if="desktop || mobile" />
+	<!-- Discord Rich Presence. hxdiscord_rpc ships hxcpp-only bindings; every desktop target
+	     this engine actually builds (windows/mac/linux) is hxcpp, so desktop is the right gate. -->
+	<define name="DISCORD_ALLOWED" if="desktop" />
 	<define name="ONLINE_ALLOWED" unless="SEIUN_NO_ONLINE"/>
 	<section if="ONLINE_ALLOWED">
 		<classpath name="server/src" />
@@ -169,7 +172,10 @@
 	<haxelib name="flxanimate" version="4.0.0"/>
 	<define name="flxanimate"/>
 	<haxelib name="extension-androidtools" if="android" />
-	<haxelib name="discord_rpc" if="desktop"/>
+	<haxelib name="hxdiscord_rpc" version="1.3.0" if="DISCORD_ALLOWED"/>
+	<!-- hxdiscord_rpc can run its own IO thread; the engine drives UpdateConnection/RunCallbacks
+	     from one Haxe thread instead, exactly like Project.xml in Psych 0.7.x. -->
+	<haxedef name="DISCORD_DISABLE_IO_THREAD" if="DISCORD_ALLOWED"/>
 
 	<!-- Defines -->
 

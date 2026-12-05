@@ -81,10 +81,9 @@
       "ref": "master"
     },
     {
-      "name": "discord_rpc",
-      "type": "git",
-      "ref": "master",
-      "url": "https://github.com/Aidan63/linc_discord-rpc.git"
+      "name": "hxdiscord_rpc",
+      "type": "haxelib",
+      "version": "1.3.0"
     }
   ]
 }

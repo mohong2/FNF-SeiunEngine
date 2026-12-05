@@ -57,7 +57,7 @@ runs:
       with:
         # lime is resolved as well: the macOS architecture guard below inspects the
         # rebuilt ndll through HAXELIB_LIME_PATH instead of hardcoding .haxelib/<lib>/git.
-        libs: hxcpp lime discord_rpc
+        libs: hxcpp lime
 
     # A wrong fork revision is invisible to the Haxe build and only explodes in C++, so
     # every lane checks the installed forks before it compiles anything.
@@ -117,12 +117,6 @@ runs:
         awk -v cache="$CACHE_DIR" '/<section id="vars">/ { print; printf "  <set name=\"HXCPP_COMPILE_CACHE\" value=\"%s\" />\n", cache; print "  <set name=\"HXCPP_CACHE_MB\" value=\"4000\" />"; next } 1' "$EXAMPLE" > "$CONFIG"
         echo "HXCPP_CONFIG=$CONFIG" >> "$GITHUB_ENV"
         echo "hxcpp compile cache: $CACHE_DIR"
-
-    - name: Init discord_rpc submodules
-      shell: bash
-      run: |
-        cd "$HAXELIB_DISCORD_RPC_PATH"
-        git submodule update --init --recursive
 
     - name: Patch hxcpp zlib for modern macOS SDK
       if: startsWith(inputs.target, 'macos')
