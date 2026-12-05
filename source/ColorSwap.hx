@@ -8,8 +8,8 @@ import flixel.system.FlxAssets.FlxShader;
  *
  * 万级 Note 性能关键点: Flixel 的 `startQuadBatch` 按**着色器对象标识**分批
  * (`_headTiles.shader == shader` 才复用当前批次), 所以"每 Note 一个 ColorSwapShader
- * 实例"会把同贴图的音符拆成每帧数百到上千个 draw call —— 实测密集段 656 个 draw item
- * 对应 673 个 quad, 每多一个批次约多花 7 us。
+ * 实例"会把同贴图的音符拆成每帧数百到上千个 draw call —— 实测 6,000 Note 同刻压力谱:
+ * 6024 个 draw item / 6047 个 quad, 共享着色器后降到 38 个批次。
  *
  * 因此着色器改为懒创建 + 只读共享: 中性参数 (hue/sat/brt 全 0) 的所有 ColorSwap 共用
  * 同一个实例 (见 `_neutral`), 参与渲染的 GLSL 与 uniform 完全不变, 只是批次能重新合并;
@@ -22,7 +22,7 @@ class ColorSwap {
 	 *
 	 * Flixel 的 `FlxCamera.startQuadBatch` 用 **对象标识** 判断能否合批，所以"每个 Note 自己
 	 * new 一个参数完全相同的 ColorSwapShader"会让同贴图的音符拆成数千个 draw call ——
-	 * 每帧 600+ 次 drawElements，实测密集段每多一个批次就多花约 7 us。
+	 * 密集段每帧数千次 drawElements（实测 6,000 Note 同刻压力谱为 6024 个 draw item）。
 	 *
 	 * 因此中性参数 (hue/sat/brt 全 0) 共用这一个实例：着色器照旧参与渲染，输出与逐实例
 	 * 完全相同（同一段 GLSL、同一组 uniform），但批次能合并回去。
@@ -31,8 +31,20 @@ class ColorSwap {
 	 */
 	static var _neutral:ColorSwapShader = null;
 
+	/**
+	 * 按 (hue, saturation, brightness) 精确值共享的着色器。
+	 *
+	 * 轨道色只有少数几组组合，共享之后同轨道的 Note 共用同一个 `FlxShader` 实例，
+	 * Flixel 的批次才不会被"每个 Note 一个实例"拆开（配合 NoteGroup 的同轨道连续绘制）。
+	 */
+	static var _colorShaders:Map<String, ColorSwapShader> = null;
+	static var _colorShaderCount:Int = 0;
+
+	/** 共享色实例的上限: 模组给单个 Note 逐帧改色时退回私有实例，避免无界增长。 */
+	static inline var MAX_SHARED_COLORS:Int = 256;
+
 	var _shader:ColorSwapShader = null;
-	/** True 表示 _shader 指向 _neutral（只读共享）。 */
+	/** True 表示 _shader 指向共享实例（中性实例或按色缓存实例，只读）。 */
 	var _shared:Bool = false;
 
 	static function neutralShader():ColorSwapShader
@@ -44,6 +56,69 @@ class ColorSwap {
 			_neutral.awesomeOutline.value = [false];
 		}
 		return _neutral;
+	}
+
+	/** 取/建按颜色共享的着色器实例；缓存满时返回 null（调用方退回私有实例）。 */
+	static function sharedForColor(h:Float, s:Float, b:Float):ColorSwapShader
+	{
+		if (_colorShaders == null)
+			_colorShaders = new Map<String, ColorSwapShader>();
+
+		var key:String = h + '|' + s + '|' + b;
+		var instance:ColorSwapShader = _colorShaders.get(key);
+		if (instance != null)
+			return instance;
+
+		if (_colorShaderCount >= MAX_SHARED_COLORS)
+			return null;
+
+		instance = new ColorSwapShader();
+		instance.uTime.value = [h, s, b];
+		instance.awesomeOutline.value = [false];
+		_colorShaders.set(key, instance);
+		_colorShaderCount++;
+		return instance;
+	}
+
+	/**
+	 * 原子地设置轨道色（hue/saturation/brightness），并把着色器解析到共享实例。
+	 *
+	 * `Note.applyLaneColor()` 每生成/复用一条 Note 都会调用它: 逐个 set 属性会把
+	 * 共享实例写成私有实例，这里一次性算完再挂载，同色 Note 才能继续共用一个实例。
+	 */
+	public function setColor(h:Float, s:Float, b:Float):Void
+	{
+		@:bypassAccessor
+		{
+			hue = h;
+			saturation = s;
+			brightness = b;
+		}
+
+		if (isNeutral())
+		{
+			_shader = neutralShader();
+			_shared = true;
+		}
+		else
+		{
+			var instance:ColorSwapShader = sharedForColor(h, s, b);
+			if (instance != null)
+			{
+				_shader = instance;
+				_shared = true;
+			}
+			else
+			{
+				_shader = new ColorSwapShader();
+				_shader.uTime.value = [h, s, b];
+				_shader.awesomeOutline.value = [false];
+				_shared = false;
+			}
+		}
+
+		if (onChange != null)
+			onChange();
 	}
 
 	/** 懒创建: 只有真正需要 GPU 调色时才实例化 GLSL 程序。 */
@@ -59,9 +134,19 @@ class ColorSwap {
 			}
 			else
 			{
-				_shader = new ColorSwapShader();
-				_shader.uTime.value = [hue, saturation, brightness];
-				_shader.awesomeOutline.value = [false];
+				var instance:ColorSwapShader = sharedForColor(hue, saturation, brightness);
+				if (instance != null)
+				{
+					_shader = instance;
+					_shared = true;
+				}
+				else
+				{
+					_shader = new ColorSwapShader();
+					_shader.uTime.value = [hue, saturation, brightness];
+					_shader.awesomeOutline.value = [false];
+					_shared = false;
+				}
 			}
 		}
 		return _shader;
@@ -76,27 +161,26 @@ class ColorSwap {
 
 	function syncShader():Void
 	{
-		if (_shared)
+		if (_shader == null)
 		{
-			if (!isNeutral())
-			{
-				// 离开中性区间: 先脱离共享实例, 否则写 uniform 会染到所有共用它的音符。
-				_shared = false;
-				_shader = new ColorSwapShader();
-				_shader.awesomeOutline.value = [false];
-				_shader.uTime.value = [hue, saturation, brightness];
-			}
-			// 仍是中性: 共享实例里本来就是 (0,0,0), 不用写。
-		}
-		else if (_shader == null)
-		{
-			// 还没挂载过, 什么都不用做; 首次 get_shader() 会自己决定共享还是私有。
+			// 还没挂载过: 首次 get_shader() 会自己决定共享还是私有。
 		}
 		else if (isNeutral())
 		{
-			// 回到中性: 换回共享实例, 让后续批次重新合并。
-			_shader = neutralShader();
-			_shared = true;
+			// 回到中性: 换回中性共享实例，让后续批次重新合并。
+			if (_shader != neutralShader())
+			{
+				_shader = neutralShader();
+				_shared = true;
+			}
+		}
+		else if (_shared)
+		{
+			// 离开共享实例: 写时复制到私有实例, 否则写 uniform 会污染同色 Note。
+			_shared = false;
+			_shader = new ColorSwapShader();
+			_shader.awesomeOutline.value = [false];
+			_shader.uTime.value = [hue, saturation, brightness];
 		}
 		else
 		{

@@ -528,9 +528,7 @@ class Note extends FlxSprite implements NoteSplashOwner {
         var lane:Int = laneData();
         if (noteColorOverride != null)
         {
-            colorSwap.hue = noteColorOverride[0];
-            colorSwap.saturation = noteColorOverride[1];
-            colorSwap.brightness = noteColorOverride[2];
+            colorSwap.setColor(noteColorOverride[0], noteColorOverride[1], noteColorOverride[2]);
             return;
         }
         var delta:Array<Float> = EKData.getLaneColorSwap(mania, lane);
@@ -540,9 +538,8 @@ class Note extends FlxSprite implements NoteSplashOwner {
         var hue:Float = delta[0] + hsv[0] / 360;
         while (hue < 0) hue += 1;
         while (hue >= 1) hue -= 1;
-        colorSwap.hue = hue;
-        colorSwap.saturation = delta[1] + hsv[1] / 100;
-        colorSwap.brightness = delta[2] + hsv[2] / 100;
+        // 原子设置: 逐个 set 会先把共享实例写成私有实例，同轨道的 Note 就无法合批。
+        colorSwap.setColor(hue, delta[1] + hsv[1] / 100, delta[2] + hsv[2] / 100);
     }
 
     /** 多k: 每 k 值的 Note 缩放倍率 (相对 4K)。 */

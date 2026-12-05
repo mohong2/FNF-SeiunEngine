@@ -58,6 +58,7 @@ import flixel.effects.particles.FlxEmitter;
 import flixel.effects.particles.FlxParticle;
 import flixel.util.FlxSave;
 import flixel.animation.FlxAnimationController;
+import flixel.group.NoteGroup;
 import FlxTextMenuItem;
 // `addVirtualPad` takes these two; the module import alone would make a bare `NONE` ambiguous
 // with the FlxKey.NONE used further down this file, so the enum types are imported by name.
@@ -4237,7 +4238,7 @@ class PlayState extends MusicBeatState
 		// OpenAL buffer upload (very noticeable on mp3) so the first playback at countdown end does not stall.
 		prebufferSongAudio();
 
-		notes = new FlxTypedGroup<Note>();
+		notes = new NoteGroup();
 		sustainNotes = new FlxTypedGroup<Note>(); // Empty group for Lua compatibility
 		if (CompatEngine.isModern())
 			noteGroup.add(notes);
