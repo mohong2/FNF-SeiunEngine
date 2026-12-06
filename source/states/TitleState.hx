@@ -193,10 +193,11 @@ class TitleState extends MusicBeatState
 		backend.WindowMode.installShortcuts();
 		#end
 
-		// Windows: Apply saved Trace Console preference (not before prefs are loaded).
-		#if windows
+		// Apply the saved trace output preferences once the save file is in memory.
+		// syncWithPrefs() without an argument never allocates a console: it attaches to
+		// one that already exists (game started from a terminal) and opens the session
+		// log only when the player asked for it.
 		TraceManager.syncWithPrefs();
-		#end
 
 		showMouseCursor = false;
 		super.create();

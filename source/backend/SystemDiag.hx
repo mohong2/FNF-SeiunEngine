@@ -91,6 +91,11 @@ class SystemDiag
 	/** Full crash dump: error + stack + system report + logs. Shared by Main and CrashCatcherState. */
 	public static function buildCrashDump(errorMsg:String, stackText:String, crashCount:Int = 0):String
 	{
+		// The report carries the in-memory ring, but a player who turned the log file on
+		// deserves the last lines to exist on disk too. Bounded so a blocked sink can
+		// never hang the crash handler.
+		TraceManager.flushSinks(1500);
+
 		var out:Array<String> = [];
 		out.push('=== SeiunEngine Crash Report ===');
 		out.push('Kind: Haxe uncaught exception');

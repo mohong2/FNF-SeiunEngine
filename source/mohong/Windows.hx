@@ -158,16 +158,43 @@ class Windows
 	}
 
 	/**
-	 * Free then allocate. Returns success.
-	 * false off Windows.
+	 * Turn QuickEdit and insert mode off on the console this process owns.
+	 *
+	 * A freshly allocated console has QuickEdit on, and with it a click inside the
+	 * window - or any text selection - suspends every write to that console until
+	 * the selection is released. WriteConsoleW then blocks for as long as the player
+	 * keeps the mouse there, which is exactly the "the game freezes when the trace
+	 * console is on" report. Clearing the flag keeps the writer thread able to make
+	 * progress; the writer's watchdog covers everything else.
+	 *
+	 * No-op off Windows.
 	 */
-	public static function reopenConsole():Bool
+	public static function disableQuickEdit():Void
 	{
 		#if (cpp && windows)
-		freeConsole();
-		return allocConsole();
-		#else
-		return false;
+		untyped __cpp__('
+		{
+			HANDLE hIn = GetStdHandle(STD_INPUT_HANDLE);
+			if (hIn != INVALID_HANDLE_VALUE)
+			{
+				DWORD mode = 0;
+				if (GetConsoleMode(hIn, &mode))
+				{
+					mode &= ~((DWORD)0x0040); // ENABLE_QUICK_EDIT_MODE
+					mode &= ~((DWORD)0x0020); // ENABLE_INSERT_MODE
+					mode |=  (DWORD)0x0080;   // ENABLE_EXTENDED_FLAGS
+					SetConsoleMode(hIn, mode);
+				}
+			}
+			HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+			if (hOut != INVALID_HANDLE_VALUE)
+			{
+				DWORD omode = 0;
+				if (GetConsoleMode(hOut, &omode))
+					SetConsoleMode(hOut, omode | 0x0004);
+			}
+		}
+		');
 		#end
 	}
 

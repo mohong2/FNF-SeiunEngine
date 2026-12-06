@@ -744,6 +744,47 @@
 
 ---
 
+### 2026年12月6日 — Trace 控制台重写：不再不出字，也不再卡死切换
+
+#### 为什么推倒重写
+
+旧的 `source/mohong/TraceConsole.hx` 有三个互相掩护的缺陷。第一，`start()` 是幂等早退，而且它在启动时就缓存了「此刻没有控制台」这个结论；玩家后来按选项去分配控制台，`start()` 却直接返回，缓存没有刷新，于是 `shouldEmitConsole()` 恒为 false——开了开关一个字都不输出。第二，真正写入的 `WriteConsoleW` 跑在调用线程上，而新分配的控制台默认带 QuickEdit，只要在其中选中哪怕一点文字，这次写入就会被挂起，直到选区被释放为止；而 state 切换恰好是日志最密集的时刻。第三，每条日志在生产者线程上分配三个字符串、格式化时间戳，缓冲区没有上限。
+
+三个问题叠在一起，就是「开了没反应」和「切换卡死」这两个看似无关的现象。所以不是修，是删掉重写。
+
+#### 新的三层结构
+
+```
+生产端 → TraceRing（有界、零 I/O、令牌桶、折叠计数）
+        → TraceSinkWorker（单写入线程、有界队列、看门狗）→ TraceFileSink / TraceTerminalSink
+        → TraceOverlay（主线程直接读环形缓冲，自己画面板）
+```
+
+- **生产者零 I/O**：每条日志只做一次截断检查、一次模块名查表、一次槽位写入，不格式化、不分配输出字符串、不碰任何出口。`mohong.TraceManager` 仍是唯一入口，`info/warn/error/debug` 与查询/导出接口的签名一个字没改，约 340 处调用和 `haxe.Log.trace` 钩子全部不用动。
+- **单写入线程**：所有出口的 I/O 都在一个后台线程里。队列 2048 槽，写满时覆盖最旧的一条——游戏永远不会等日志。终端的阻塞写、磁盘的慢 flush，都只会让日志丢行。
+- **看门狗**：单次写入或 flush 超过 250ms，该出口本次会话立即停用并在面板状态栏写明原因。如果它彻底卡死（被 QuickEdit 暂停的控制台），写入线程会被挂住，但游戏不受影响，面板会显示 `writer silent Ns`。
+- **内存硬上限**：环形缓冲 4096 条 + 4MB 字符；单条消息超过 2048 字符截断并标注丢了多少字符。
+- **风暴保护**：捕获令牌桶 3000 条 / 250ms，超出部分只计数；风暴结束后补一行 `<suppressed N lines>`，日志里的空白永远有解释。
+- **重复折叠**：2 秒内相同的日志折叠成一行并记 `xN`，折叠行不进出口——一条刷屏日志在文件里也只占一行。
+
+#### 新增游戏内 Trace 面板
+
+不再依赖 Windows 控制台窗口。面板是挂在 `Lib.current` 上的普通 OpenFL 精灵，与 `LoadingScreen`、`SideUI` 同级：不是 state、不是 substate、不暂停游戏、不碰音乐时钟。所以 state 切换既不会重建它，也不会等它。关闭时它完全静止——不可见、不进帧循环、没有监听器、不轮询。
+
+- 桌面按 **F1**（可在设置里关掉），或在设置页按 Enter 打开；移动端从设置页打开，触摸拖动滚动，搜索复用与 `PsychUIInputText` 相同的隐藏 TextField 桥，能拉起系统键盘。
+- 跟随 / 冻结、按级别筛选（1-4）、文本搜索（输入即过滤，支持中文输入法）、按模块筛选（M 循环）、复制（Ctrl+C）、清空（Ctrl+L）、滚轮与方向键滚动。
+- 面板打开时接管 `FlxG.keys` / `FlxG.mouse` 并自绘光标（沿用 `SideUI` 的做法），打开与关闭两侧都 `reset()`，不会把按住的那个键漏给游戏。
+- 状态栏自带体检：`FPS | 条/秒 | 条数/4096 | KB | 写入线程 Nms | 抑制 N | 丢弃 N`，另外显示被看门狗停用的出口名。
+
+#### 设置项与清理
+
+- 新的设置行：`Trace 面板`（动作行）、`Trace 面板快捷键`、`Trace 输出到终端窗口`、`Trace 日志文件`、`Trace 最低级别`。两个出口默认都关——正式构建不写任何东西，除非玩家主动开启；崩溃报告仍然从内存环形里取日志尾巴，并在生成前强制 flush 一次。
+- 删除 `traceConsoleEnabled`（语义已由两个出口开关表达）以及 `OptionLoader` 中对应的特判；新增 `traceTerminal` / `traceLogFile` / `traceHotkey`，保留 `traceConsoleLevel`。
+- 新增 `Windows.disableQuickEdit()`：本进程分配的控制台不再因为选中文字而挂起写入。
+- 删除 `source/mohong/TraceConsole.hx` 与从未被调用的 `Windows.reopenConsole()`。
+
+---
+
 ### 鸣谢
 
 感谢所有参与测试的人员，你们的宝贵反馈是推动引擎不断完善的重要力量。
@@ -1533,6 +1574,47 @@ The rewrite:
 #### Cleanup
 
 - **Text bench probe removed**: `source/states/TextBenchState.hx` and its untracked OpenFL half `.haxelib/openfl/git/src/openfl/_internal/RenderProf.hx` (plus `.haxelib/openfl/probe-backup-20261128/`) are gone. That half was never in the OpenFL repository, so a clean environment could not compile the engine; the text-pipeline numbers stay in `docs/text-pipeline.md` and `docs/data/textprof-bopeebo-botplay.csv`, reproduced by building a temporary harness as the doc describes.
+
+---
+
+### December 6, 2026 — Trace console rewritten: it prints again, and it no longer stalls state changes
+
+#### Why it was thrown away
+
+The old `source/mohong/TraceConsole.hx` had three defects that covered for each other. First, `start()` returned early when already running, and it cached "no console attached" at startup; allocating a console later from the options row hit that early return, the cached flag never refreshed, and `shouldEmitConsole()` stayed false forever - the option printed nothing at all. Second, the actual write, `WriteConsoleW`, ran on the calling thread, and a freshly allocated console has QuickEdit on: selecting a single character in it suspends that write until the selection is released, and state transitions are exactly where the log bursts are. Third, every line allocated three strings and formatted a timestamp on the producer, with no cap on the buffer.
+
+Together those are the two symptoms people reported - "turning it on does nothing" and "it freezes when the state changes". So it was replaced, not patched.
+
+#### The new three-layer shape
+
+```
+producer -> TraceRing (bounded, no I/O, token bucket, fold counter)
+         -> TraceSinkWorker (one writer thread, bounded queue, watchdog) -> file / terminal sinks
+         -> TraceOverlay (main thread, reads the ring, draws the panel)
+```
+
+- **Producers do zero I/O.** Each line costs a truncation check, a module-name cache hit and one slot write - no formatting, no output strings, no sinks. `mohong.TraceManager` is still the only entry point; `info/warn/error/debug` and the query/export API kept their signatures, so none of the ~340 call sites or the `haxe.Log.trace` hook moved.
+- **One writer thread.** All sink I/O happens there. The queue holds 2048 entries and overwrites its oldest when full, so the game never waits for a log line; a blocking console write or a slow disk flush costs log lines, nothing else.
+- **Watchdog.** A write or flush over 250 ms retires that sink for the session and names it in the panel's status line. If a sink blocks forever (a console paused by QuickEdit) the writer thread is lost but the game is not: the panel reports `writer silent Ns`.
+- **Hard memory ceiling.** 4096 entries and 4 MB of characters; a message over 2048 characters is truncated with a note of how much was dropped.
+- **Storm protection.** A capture token bucket of 3000 lines per 250 ms; the excess is only counted, and one `<suppressed N lines>` line is written when the storm ends, so a gap in the log is always explained.
+- **Fold counter.** Identical lines within 2 s collapse into one row with an `xN` count, and folded lines never reach a sink - a line that spams 5000 times occupies one line in the file.
+
+#### New in-game trace panel
+
+It no longer depends on a Windows console window. The panel is a plain OpenFL sprite on `Lib.current`, a sibling of `LoadingScreen` and `SideUI`: not a state, not a substate, it does not pause the game and does not touch the audio clock. A state switch cannot rebuild it or wait for it. While closed it is completely idle - not visible, not in the frame loop, no listeners, no polling.
+
+- Desktop: **F1** (can be turned off in Options), or the Options row. Mobile: the Options row, touch-drag scrolling, and search through the same hidden-TextField bridge `PsychUIInputText` uses, which raises the system keyboard.
+- Follow/freeze, per-level filters (1-4), live text search (IME included), module filter (M), copy (Ctrl+C), clear (Ctrl+L), wheel and arrow-key scrolling.
+- While open the panel owns `FlxG.keys` / `FlxG.mouse` and draws its own cursor (the contract `SideUI` established), resetting both on open and on close so the key that opened it is never left held for the game.
+- The status line is a self-check: `FPS | lines/s | entries/4096 | KB | writer Nms | suppressed N | dropped N`, plus the name of any sink the watchdog retired.
+
+#### Options and cleanup
+
+- New rows: `Trace Panel` (an action row), `Trace Panel Hotkey`, `Trace Output to a Terminal`, `Trace Log File`, `Trace Minimum Level`. Both sinks default off - a shipped build writes nothing unless the player asks; crash reports still take the ring tail from memory and force a flush before the report is built.
+- Removed `traceConsoleEnabled` (the two sink switches say the same thing more precisely) and its special case in `OptionLoader`; added `traceTerminal` / `traceLogFile` / `traceHotkey` and kept `traceConsoleLevel`.
+- Added `Windows.disableQuickEdit()`: a console this process allocated no longer suspends writes on a text selection.
+- Deleted `source/mohong/TraceConsole.hx` and the never-called `Windows.reopenConsole()`.
 
 ---
 

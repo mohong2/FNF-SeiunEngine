@@ -564,12 +564,6 @@ class OptionLoader
 					// for the current mod/song, so the player can tell Auto apart from idle.
 					refreshCompatStatus(opt);
 
-				case 'traceConsoleEnabled':
-					#if (desktop && cpp && windows)
-					opt.getValue = function() {
-						return mohong.Windows.hasConsole();
-					};
-					#end
 			}
 		}
 	}

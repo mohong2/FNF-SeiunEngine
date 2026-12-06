@@ -185,6 +185,8 @@ import sys.io.Process;
 	public var nativeChartParse:Bool = true;
 	/** Placeholder state for the "clear chart cache" action button: the action never reads it. */
 	public var clearChartCache:Bool = false;
+	/** Dead storage for the "open trace panel" action row; buttons need a variable. */
+	public var tracePanelOpened:Bool = false;
 	/** Performance option: disables the hxcpp GC during a song, trading memory for frame time (off by default, prevents leaks). */
 	public var disableGC:Bool = false;
 	/**
@@ -274,9 +276,15 @@ import sys.io.Process;
 	 */
 	public var segmentedCharts:String = 'Auto';
 
-	// Trace Console debug settings
-	public var traceConsoleEnabled:Bool = false;
+	// Trace output settings. Both sinks are off by default: a shipped build must not
+	// open a console window or create a log file unless the player asked for it.
+	public var traceTerminal:Bool = false;
+	public var traceLogFile:Bool = false;
 	public var traceConsoleLevel:String = 'DEBUG';
+	// F1 opens the in-game trace panel. On by default because the panel is the only
+	// trace surface that works everywhere; players who use F1 for anything else can
+	// still reach it from Options > Advanced.
+	public var traceHotkey:Bool = true;
 
 	// Separate Update/Draw mode
 	public var separateUpdateDraw:Bool = false;
@@ -484,7 +492,9 @@ class ClientPrefs {
 	public static var runInBackground(get, never):Bool;
 	public static var backgroundDim(get, never):Bool;
 	public static var autoExtractAssets(get, never):Bool;
-	public static var traceConsoleEnabled(get, never):Bool;
+	public static var traceTerminal(get, never):Bool;
+	public static var traceLogFile(get, never):Bool;
+	public static var traceHotkey(get, never):Bool;
 	public static var traceConsoleLevel(get, never):String;
 	public static var gameplaySettings(get, never):Map<String, Dynamic>;
 	public static var comboOffset(get, never):Array<Int>;
@@ -606,7 +616,9 @@ class ClientPrefs {
 	static inline function get_runInBackground() return data.runInBackground;
 	static inline function get_backgroundDim() return data.backgroundDim;
 	static inline function get_autoExtractAssets() return data.autoExtractAssets;
-	static inline function get_traceConsoleEnabled() return data.traceConsoleEnabled;
+	static inline function get_traceTerminal() return data.traceTerminal;
+	static inline function get_traceLogFile() return data.traceLogFile;
+	static inline function get_traceHotkey() return data.traceHotkey;
 	static inline function get_traceConsoleLevel() return data.traceConsoleLevel;
 	static inline function get_gameplaySettings() return data.gameplaySettings;
 	static inline function get_comboOffset() return data.comboOffset;

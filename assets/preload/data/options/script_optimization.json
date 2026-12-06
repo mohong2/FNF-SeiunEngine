@@ -87,21 +87,51 @@
 		"defaultValue": false
 	},
 	{
-		"nameKey": "option.traceConsole",
-		"defaultName": "Trace Console",
-		"descKey": "option.traceConsole.desc",
-		"defaultDesc": "Press ENTER to open/close the debug console window. Shows real-time colored trace output.",
-		"variable": "traceConsoleEnabled",
+		"nameKey": "option.tracePanel",
+		"defaultName": "Trace Panel",
+		"descKey": "option.tracePanel.desc",
+		"defaultDesc": "Press ENTER to open the live trace panel (F1 in game, Esc closes it).\nThe panel reads the last 4096 trace lines straight from memory: no console window, no file, nothing that can stall the game.",
+		"variable": "tracePanelOpened",
 		"type": "button",
 		"defaultValue": false,
-		"onChange": "onChangeTraceConsole",
+		"onChange": "onChangeTracePanel"
+	},
+	{
+		"nameKey": "option.traceHotkey",
+		"defaultName": "Trace Panel Hotkey",
+		"descKey": "option.traceHotkey.desc",
+		"defaultDesc": "F1 opens and closes the trace panel at any time.\nTurn this off if another mod or your keyboard layout needs F1.",
+		"variable": "traceHotkey",
+		"type": "bool",
+		"defaultValue": true
+	},
+	{
+		"nameKey": "option.traceTerminal",
+		"defaultName": "Trace Output to a Terminal",
+		"descKey": "option.traceTerminal.desc",
+		"defaultDesc": "Open a console window and print every trace to it (desktop only).\nOff by default. Writes happen on a background thread, so a slow or paused console cannot freeze the game; QuickEdit is disabled in that window.",
+		"variable": "traceTerminal",
+		"type": "bool",
+		"defaultValue": false,
+		"onChange": "onChangeTraceTerminal",
+		"platform": "desktop"
+	},
+	{
+		"nameKey": "option.traceLogFile",
+		"defaultName": "Trace Log File",
+		"descKey": "option.traceLogFile.desc",
+		"defaultDesc": "Write every trace to logs/trace.txt, rewritten at each launch.\nOff by default. Useful for reporting a crash when there is no console window.",
+		"variable": "traceLogFile",
+		"type": "bool",
+		"defaultValue": false,
+		"onChange": "onChangeTraceLogFile",
 		"platform": "desktop"
 	},
 	{
 		"nameKey": "option.traceConsoleLevel",
-		"defaultName": "Trace Level",
+		"defaultName": "Trace Minimum Level",
 		"descKey": "option.traceConsoleLevel.desc",
-		"defaultDesc": "Set the minimum trace level displayed in console. DEBUG shows all, ERROR only shows errors.",
+		"defaultDesc": "Minimum level written to the terminal/file sinks, and the panel's starting filter.\nDEBUG shows everything, ERROR only errors. The panel has its own level chips.",
 		"variable": "traceConsoleLevel",
 		"type": "string",
 		"defaultValue": "DEBUG",
@@ -111,7 +141,6 @@
 			"WARN",
 			"ERROR"
 		],
-		"onChange": "onChangeTraceConsoleLevel",
-		"platform": "desktop"
+		"onChange": "onChangeTraceLevel"
 	}
 ]

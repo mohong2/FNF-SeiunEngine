@@ -1,16 +1,15 @@
 package mohong;
 
-#if sys
-import sys.io.File;
-#end
-#if cpp
-import sys.thread.Mutex;
-#end
 import haxe.PosInfos;
 import Language;
 
 import mohong.TraceLevel;
 import mohong.TraceEntry;
+import mohong.trace.TraceRing;
+import mohong.trace.TraceSink;
+import mohong.trace.TraceFileSink;
+import mohong.trace.TraceTerminalSink;
+import mohong.trace.TraceSinkWorker;
 
 /**
  * Trace listener callback.
@@ -18,184 +17,125 @@ import mohong.TraceEntry;
 typedef TraceListener = TraceEntry -> Void;
 
 /**
- * Central logger for the whole project (~300 call sites).
- * Hooks haxe.Log.trace; output goes per-platform:
- *   windows -> WriteConsoleW, sys -> Sys.println, js -> browser console.
- * Only translates messages that actually look like language keys.
+ * Still the front door for the whole project (~340 call sites, plus every raw
+ * trace() through the haxe.Log hook), but it no longer does any work:
+ *
+ *   producer  ->  TraceRing (bounded, no I/O)  ->  TraceSinkWorker (one thread)
+ *                                                ->  panel reads the ring
+ *
+ * The signatures below are the ones callers already use and they are unchanged on
+ * purpose: this rewrite is about where the work happens, not about making 340
+ * files change. What did disappear is the machinery that made the old console
+ * hang state transitions - the cached "is a console attached" flag, the direct
+ * WriteConsoleW on the calling thread, and the per-line rate limiter that shared
+ * state with the producer.
+ *
+ * Logging never throws and never blocks the caller: everything that can fail
+ * (sinks, listeners, disk) is either on the writer thread or wrapped.
  */
 class TraceManager
 {
-	/** Ring buffer cap; oldest entries get overwritten past this. */
-	public static var MAX_ENTRIES:Int = 5000;
+	/** Ring ceiling. Kept public because it documents the memory bound, not because
+	 *  the value can be tuned at runtime - the ring allocates its slots once. */
+	public static var MAX_ENTRIES:Int = TraceRing.CAPACITY;
 
 	/** Intercept + record; off = forward to haxe.Log.trace. */
 	public static var enabled:Bool = true;
 
-	/** Also write to console. Off by default; enabled via Trace Console option. */
+	/** Terminal sink on/off. Both sinks default off: a shipped game must not write
+	 *  a console or a file unless the player asked for it. */
 	public static var consoleOutput:Bool = false;
 
-	/** Min level printed to console. */
+	/** Min level written to the sinks (the panel has its own live filter). */
 	public static var consoleLevel:TraceLevel = DEBUG;
 
-	/** Console rate limit: max lines actually written per `consoleRateWindow` seconds.
-	 *  Excess lines are still recorded in the ring buffer, just not flushed to the console. */
-	public static var consoleRateLimit:Int = 200;
-	public static var consoleRateWindow:Float = 0.1;
+	/**
+	 * Kept for API compatibility. The burst limiter now lives inside the ring as a
+	 * token bucket, and it can no longer be shared between the producer and a
+	 * consumer, which is what made the old values racy.
+	 */
+	public static var consoleRateLimit:Int = TraceRing.BURST;
+	public static var consoleRateWindow:Float = TraceRing.BURST_WINDOW;
 
 	/** Saved haxe.Log.trace. */
 	private static var originalTrace:Dynamic = null;
 
-	/** Ring buffer storage. */
-	private static var entries:Array<TraceEntry> = [];
+	/** Capture core. */
+	private static var ring:TraceRing = new TraceRing();
 
-	/** Ring write head. */
-	private static var bufferHead:Int = 0;
+	/** Writer thread + sinks. Idle (no thread) until a sink is attached. */
+	private static var sinks:TraceSinkWorker = new TraceSinkWorker();
 
-	/** Live entry count. */
-	private static var bufferCount:Int = 0;
-
-	/** Listeners (TraceConsole etc). */
+	/** Listeners (added by embedders; the panel polls the ring instead). */
 	private static var listeners:Array<TraceListener> = [];
-
-	/** Monotonic entry id. */
-	private static var entryId:Int = 0;
-
-	/** Guards the ring on cpp (other threads log too). */
-	#if cpp
-	private static var bufferMutex:Mutex = new Mutex();
-	#end
-
-	/** Whether a real console/terminal output target is currently attached. */
-	private static var consoleAvailable:Bool = false;
-	private static var consoleAvailabilityKnown:Bool = false;
-
-	/** Console burst limiter state. */
-	private static var consoleRateStart:Float = 0;
-	private static var consoleRateCount:Int = 0;
 
 	/** Init flag. */
 	private static var initialized:Bool = false;
 
-	/** Re-entrancy guard for the sync console write. */
-	private static var consoleBusy:Bool = false;
+	/** fileName -> module name, so the hot path never splits a path again. */
+	private static var moduleByFile:Map<String, String> = new Map<String, String>();
+	private static var moduleByFileCount:Int = 0;
 
-	/** level -> name. */
-	private static var levelNames:Map<TraceLevel, String> = [
-		DEBUG => "DEBUG",
-		INFO  => "INFO",
-		WARN  => "WARN",
-		ERROR => "ERROR"
-	];
+	/** fileName -> "this is Language.hx talking" verdict, same reason. */
+	private static var languageFile:Map<String, Bool> = new Map<String, Bool>();
+	private static var languageFileCount:Int = 0;
 
-	/** level -> ANSI color. */
-	private static var levelColors:Map<TraceLevel, String> = [
-		DEBUG => "\x1b[90m",
-		INFO  => "\x1b[37m",
-		WARN  => "\x1b[33m",
-		ERROR => "\x1b[31m"
-	];
-
-	private static var RESET_COLOR:String = "\x1b[0m";
+	/** Static so the producer allocates no closure per line. */
+	private static var onStored:TraceEntry -> Void = function(entry:TraceEntry) {
+		sinks.offer(entry);
+	};
 
 	/**
-	 * Init: hook haxe.Log.trace, enable ANSI on Windows.
-	 * Does not open a console (OptionsState's job).
+	 * Hook haxe.Log.trace. Does not open a console, a file or a thread: the sinks
+	 * are wired by syncWithPrefs() once the preferences are readable, which is why
+	 * startup can no longer allocate a console behind the player's back.
 	 */
 	public static function init():Void
 	{
-		if (initialized) return;
+		if (initialized)
+			return;
 		initialized = true;
 
 		#if (windows && cpp && !android)
-		try {
+		try
+		{
 			Windows.enableAnsiColors();
-		} catch (e:Dynamic) {
-			// colors are best-effort
 		}
-		#end
-
-		// Windows: Trace Console is opt-in (prevents silent console flooding when
-		// the game is started from a terminal). Other desktop sys targets keep
-		// the historic stdout logging behaviour.
-		#if (desktop && !windows && !android)
-		consoleOutput = true;
+		catch (e:Dynamic) {}
 		#end
 
 		originalTrace = haxe.Log.trace;
 		haxe.Log.trace = captureTrace;
 	}
 
-	/**
-	 * Update the cached console availability. TraceConsole calls this when a
-	 * console is allocated/freed so TraceManager can skip formatting when
-	 * there is no output target.
-	 */
-	public static function setConsoleAvailable(available:Bool):Void
-	{
-		consoleAvailable = available;
-		consoleAvailabilityKnown = true;
-	}
-
-	private static function isConsoleAvailable():Bool
-	{
-		if (!consoleAvailabilityKnown)
-			refreshConsoleAvailability();
-		return consoleAvailable;
-	}
+	// -------- sinks --------
 
 	/**
-	 * Re-derive whether a real output target exists.
+	 * Apply every saved output preference.
 	 *
-	 * Public because both the option toggle and `TraceConsole.stop()` have to ask
-	 * again after a console is allocated or freed; hard-coding `false` there used to
-	 * switch off stdout logging for every build that still had a terminal.
-	 */
-	public static function refreshConsoleAvailability():Void
-	{
-		#if (cpp && windows && !android)
-		try {
-			consoleAvailable = Windows.hasConsole();
-		} catch (e:Dynamic) {
-			consoleAvailable = false;
-		}
-		#elseif (sys && !android)
-		consoleAvailable = true;
-		#elseif js
-		consoleAvailable = true;
-		#else
-		consoleAvailable = false;
-		#end
-		consoleAvailabilityKnown = true;
-	}
-
-	/**
-	 * Apply the Trace Console preference.
-	 *
-	 * Single source of truth for the startup path (TitleState) *and* the options
-	 * checkbox, so the two can never drive the console the opposite way round.
-	 *
-	 * The console window on Windows is owned: one this process allocated is closed
-	 * again when the option goes off, while one inherited from a terminal is left
-	 * alone (the terminal belongs to whoever launched the game).
-	 *
-	 * allowConsoleAlloc is only ever true for the options checkbox. Starting the game
-	 * must never spawn a console by itself: with the preference left on, that popped a
-	 * cmd window on every single launch. At startup an already attached console (game
-	 * started from a terminal) is reused, and the player can still open one on purpose
-	 * from the settings menu.
+	 * allowConsoleAlloc is true only for the settings row: opening a console window
+	 * is a deliberate act. Startup reuses a console that is already attached (the
+	 * game was launched from a shell) and never creates one.
 	 */
 	public static function syncWithPrefs(allowConsoleAlloc:Bool = false):Void
 	{
 		#if (desktop || android)
-		if (ClientPrefs.data == null) return;
+		if (ClientPrefs.data == null)
+			return;
 
-		var wantConsole:Bool = (ClientPrefs.data.traceConsoleEnabled == true);
+		var wantTerminal:Bool = (ClientPrefs.data.traceTerminal == true);
 
 		#if (cpp && windows && !android)
-		if (wantConsole)
+		if (wantTerminal)
 		{
 			if (allowConsoleAlloc && !Windows.hasConsole() && Windows.allocConsole())
+			{
 				Windows.enableAnsiColors();
+				// QuickEdit is the reason a console write can block for minutes: with a
+				// selection active, WriteConsoleW waits for the selection to be released.
+				// Disabling it removes the only easy way to freeze the writer.
+				Windows.disableQuickEdit();
+			}
 		}
 		else if (Windows.consoleOwned)
 		{
@@ -203,26 +143,71 @@ class TraceManager
 		}
 		#end
 
-		consoleOutput = wantConsole;
-		if (wantConsole)
-		{
-			var level:String = ClientPrefs.data.traceConsoleLevel;
-			if (level != null) applyConsoleLevel(level);
-			TraceConsole.start();
-		}
-		else
-		{
-			TraceConsole.stop();
-		}
+		setTerminalOutput(wantTerminal);
+		setFileOutput(ClientPrefs.data.traceLogFile == true);
+		applyConsoleLevel(ClientPrefs.data.traceConsoleLevel);
 		#end
 	}
 
+	/** Terminal sink on/off. Attaching an unavailable target is a no-op. */
+	public static function setTerminalOutput(on:Bool):Void
+	{
+		if (on == consoleOutput && sinks.hasSink('terminal') == on)
+			return;
+		consoleOutput = on;
+
+		if (on)
+		{
+			var terminal:TraceTerminalSink = new TraceTerminalSink();
+			if (!terminal.isOpen())
+			{
+				consoleOutput = false;
+				return;
+			}
+			sinks.attach(terminal);
+		}
+		else
+		{
+			sinks.detach('terminal');
+		}
+	}
+
+	/** Session log on/off (logs/trace.txt, rewritten per run). */
+	public static function setFileOutput(on:Bool):Void
+	{
+		if (on)
+		{
+			if (sinks.hasSink('file'))
+				return;
+			var file:TraceFileSink = new TraceFileSink('logs/trace.txt');
+			if (!file.isOpen())
+				return;
+			sinks.attach(file);
+		}
+		else
+		{
+			sinks.detach('file');
+		}
+	}
+
+	/** Flush both sinks and wait, bounded. Crash path and exit only. */
+	public static function flushSinks(timeoutMs:Int = 1500):Void
+	{
+		sinks.flushNow(timeoutMs);
+	}
+
+	/** Stop the writer thread (idempotent). Exit path. */
+	public static function shutdown():Void
+	{
+		sinks.detachAll();
+	}
+
 	/**
-	 * Toggle console output.
+	 * Old toggle helper. Kept because options and mods call it.
 	 */
 	public static function enableConsoleOutput(on:Bool):Void
 	{
-		consoleOutput = on;
+		setTerminalOutput(on);
 		if (on)
 			info('trace.consoleEnabled', 'Trace console output enabled.');
 		else
@@ -230,31 +215,48 @@ class TraceManager
 	}
 
 	/**
-	 * Set console level by name (case-insensitive).
+	 * Set the minimum level written to the sinks, by name (case-insensitive).
 	 */
 	public static function applyConsoleLevel(levelName:String):Void
 	{
-		if (levelName == null || levelName.length == 0) return;
+		if (levelName == null || levelName.length == 0)
+			return;
 		consoleLevel = switch (levelName.toUpperCase())
 		{
 			case 'DEBUG': DEBUG;
-			case 'INFO':  INFO;
+			case 'INFO': INFO;
 			case 'WARN', 'WARNING': WARN;
 			case 'ERROR': ERROR;
 			default: DEBUG;
 		}
+		sinks.minLevel = TraceRing.levelOrder(consoleLevel);
 	}
 
 	/**
+	 * Whether a line at this level would reach the terminal sink right now.
+	 * The panel does not use this any more - it reads the ring directly - but the
+	 * predicate is still the honest answer to "would this be printed?".
+	 */
+	public static function shouldEmitConsole(level:TraceLevel):Bool
+	{
+		return consoleOutput
+			&& sinks.hasSink('terminal')
+			&& TraceRing.levelOrder(level) >= TraceRing.levelOrder(consoleLevel);
+	}
+
+	// -------- capture --------
+
+	/**
 	 * Handler for raw trace() calls.
-	 * Translate only when the message looks like a lang key.
-	 * Freeform logs skip the lookup.
+	 * Translate only when the message looks like a lang key; freeform logs skip
+	 * the lookup.
 	 */
 	private static function captureTrace(v:Dynamic, ?infos:haxe.PosInfos):Void
 	{
 		if (!enabled)
 		{
-			if (originalTrace != null) originalTrace(v, infos);
+			if (originalTrace != null)
+				originalTrace(v, infos);
 			return;
 		}
 
@@ -266,21 +268,24 @@ class TraceManager
 		if (!isLanguageSelfTrace(fileName) && isLangKeyLike(rawMsg) && Language.has(rawMsg))
 			displayMsg = Language.get(rawMsg, rawMsg);
 
-		addEntry({
+		record({
+			id: 0,
 			timestamp: haxe.Timer.stamp(),
 			level: INFO,
 			message: displayMsg,
 			rawMessage: rawMsg,
 			fileName: fileName,
 			lineNumber: lineNumber,
-			moduleName: extractModuleName(fileName)
+			moduleName: extractModuleName(fileName),
+			repeatCount: 1
 		});
 	}
 
 	/** Lang-key shaped? dots, no spaces/odd chars. */
 	private static function isLangKeyLike(msg:String):Bool
 	{
-		if (msg == null || msg.length == 0 || msg.indexOf('.') < 0) return false;
+		if (msg == null || msg.length == 0 || msg.indexOf('.') < 0)
+			return false;
 		for (i in 0...msg.length)
 		{
 			var c:Int = msg.charCodeAt(i);
@@ -288,18 +293,31 @@ class TraceManager
 				|| (c >= 65 && c <= 90)           // A-Z
 				|| (c >= 48 && c <= 57)           // 0-9
 				|| c == 46 || c == 95 || c == 45; // . _ -
-			if (!ok) return false;
+			if (!ok)
+				return false;
 		}
 		return true;
 	}
 
-	/** Skip translation for Language's own traces. */
+	/** Skip translation for Language's own traces. Cached: it runs on every trace. */
 	private static function isLanguageSelfTrace(fileName:String):Bool
 	{
-		if (fileName == null) return false;
+		if (fileName == null)
+			return false;
+		// Nullable on purpose: on static targets a missing key has to be distinguishable
+		// from a cached false, and a plain Bool cannot hold that distinction.
+		var hit:Null<Bool> = languageFile.get(fileName);
+		if (hit != null)
+			return hit;
 		var lower:String = fileName.toLowerCase();
-		return lower.indexOf("language") >= 0
+		var verdict:Bool = lower.indexOf("language") >= 0
 			&& (lower.endsWith(".hx") || lower.indexOf("language.hx") >= 0);
+		if (languageFileCount < 512)
+		{
+			languageFile.set(fileName, verdict);
+			languageFileCount++;
+		}
+		return verdict;
 	}
 
 	// -------- info/warn/error/debug (signatures unchanged) --------
@@ -325,7 +343,7 @@ class TraceManager
 	}
 
 	/**
-	 * Translate -> interpolate {} -> ring -> console -> listeners.
+	 * Translate -> interpolate {} -> ring. That is the whole producer path.
 	 */
 	private static function log(level:TraceLevel, key:String, defaultText:String, ?args:Array<Dynamic>, ?pos:haxe.PosInfos):TraceEntry
 	{
@@ -336,7 +354,8 @@ class TraceManager
 			for (i in 0...args.length)
 			{
 				var idx:Int = translated.indexOf('{}');
-				if (idx < 0) break;
+				if (idx < 0)
+					break;
 				translated = translated.substr(0, idx) + Std.string(args[i]) + translated.substr(idx + 2);
 			}
 		}
@@ -344,165 +363,54 @@ class TraceManager
 		var fileName:String = (pos != null && pos.fileName != null) ? pos.fileName : 'unknown';
 		var lineNumber:Int = (pos != null) ? pos.lineNumber : 0;
 
-		var entry:TraceEntry = {
+		return record({
+			id: 0,
 			timestamp: haxe.Timer.stamp(),
 			level: level,
 			message: translated,
 			rawMessage: defaultText,
 			fileName: fileName,
 			lineNumber: lineNumber,
-			moduleName: extractModuleName(fileName)
-		};
-
-		addEntry(entry);
-		return entry;
+			moduleName: extractModuleName(fileName),
+			repeatCount: 1
+		});
 	}
 
 	/**
-	 * O(1) ring write; lock only on cpp.
-	 * Console + listeners run outside the lock.
+	 * Ring + sinks + listeners. Called once per captured line from any thread.
+	 *
+	 * The ring hands each *stored* entry to the worker while it still holds its
+	 * lock (lock order: ring -> worker; the worker never takes the ring lock, so
+	 * there is no cycle). Folded and suppressed lines never reach a sink - that is
+	 * what makes folding worth doing.
 	 */
-	private static function addEntry(entry:TraceEntry):Void
+	private static function record(entry:TraceEntry):TraceEntry
 	{
-		#if cpp
-		bufferMutex.acquire();
-		#end
-
-		entryId++;
-		if (bufferCount < MAX_ENTRIES)
-		{
-			entries.push(entry);
-			bufferCount++;
-		}
-		else
-		{
-			entries[bufferHead] = entry;
-			bufferHead = (bufferHead + 1) % MAX_ENTRIES;
-		}
-
-		#if cpp
-		bufferMutex.release();
-		#end
-
-		// Console is written directly only when there is no live TraceConsole
-		// listener: TraceConsole already handles output and can apply its own
-		// rate limiting. This prevents duplicate writes and keeps the hot path
-		// free of synchronous console I/O for the common no-console case.
-		if (listeners.length == 0 && shouldEmitConsole(entry.level))
-		{
-			consoleBusy = true;
-			writeToConsole(entry);
-			consoleBusy = false;
-		}
+		var stored:TraceEntry = ring.push(entry, onStored);
 
 		if (listeners.length > 0)
-			notifyListeners(entry);
-	}
+			notifyListeners(stored != null ? stored : entry);
 
-	/**
-	 * Combined console gate: master switch + minimum level + attached console +
-	 * burst limiter. Used by both TraceManager's direct path and TraceConsole
-	 * so a rapid burst cannot stall the game on synchronous console writes.
-	 */
-	public static function shouldEmitConsole(level:TraceLevel):Bool
-	{
-		if (!consoleOutput || !shouldOutput(level) || !isConsoleAvailable())
-			return false;
-
-		var now:Float = haxe.Timer.stamp();
-		if (now - consoleRateStart >= consoleRateWindow || consoleRateStart <= 0)
-		{
-			consoleRateStart = now;
-			consoleRateCount = 0;
-		}
-
-		consoleRateCount++;
-		return consoleRateCount <= consoleRateLimit;
-	}
-
-	private static function shouldOutput(level:TraceLevel):Bool
-	{
-		return getLevelOrder(level) >= getLevelOrder(consoleLevel);
-	}
-
-	private static function getLevelOrder(level:TraceLevel):Int
-	{
-		return switch (level) {
-			case DEBUG: 0;
-			case INFO:  1;
-			case WARN:  2;
-			case ERROR: 3;
-		}
-	}
-
-	/**
-	 * Format + write, per platform.
-	 * Format: [HH:MM:SS.ms][LEVEL] module:line > message
-	 */
-	private static function writeToConsole(entry:TraceEntry):Void
-	{
-		var timeStr:String = formatTimestamp(entry.timestamp);
-		var levelStr:String = levelNames[entry.level];
-		var moduleInfo:String = (entry.moduleName != 'unknown')
-			? '${entry.moduleName}:${entry.lineNumber}'
-			: '';
-
-		#if (cpp && windows && !android)
-		// windows: WriteConsoleW (UTF-8 safe, no stdout deadlock)
-		var levelColor:String = levelColors[entry.level];
-		var line:String = '\x1b[90m$timeStr$RESET_COLOR $levelColor[$levelStr]$RESET_COLOR '
-			+ (moduleInfo != '' ? '\x1b[36m$moduleInfo$RESET_COLOR ' : '')
-			+ '\x1b[90m\u25B8$RESET_COLOR ${entry.message}';
-		try {
-			Windows.writeConsole(line + '\n');
-		} catch (e:Dynamic) {}
-		#elseif sys
-		var levelColor:String = levelColors[entry.level];
-		var line:String = '\x1b[90m$timeStr$RESET_COLOR $levelColor[$levelStr]$RESET_COLOR '
-			+ (moduleInfo != '' ? '\x1b[36m$moduleInfo$RESET_COLOR ' : '')
-			+ '\x1b[90m\u25B8$RESET_COLOR ${entry.message}';
-		try {
-			Sys.println(line);
-		} catch (e:Dynamic) {}
-		#elseif js
-		// html5: browser console, level-mapped
-		var line:String = '$timeStr [$levelStr]'
-			+ (moduleInfo != '' ? ' $moduleInfo' : '')
-			+ ' ${entry.message}';
-		try {
-			switch (entry.level) {
-				case DEBUG: js.Browser.console.debug(line);
-				case INFO:  js.Browser.console.info(line);
-				case WARN:  js.Browser.console.warn(line);
-				case ERROR: js.Browser.console.error(line);
-			}
-		} catch (e:Dynamic) {}
-		#end
-	}
-
-	private static function formatTimestamp(timestamp:Float):String
-	{
-		var date:Date = Date.fromTime(timestamp * 1000);
-		var hours:String = zeroPad(date.getHours(), 2);
-		var minutes:String = zeroPad(date.getMinutes(), 2);
-		var seconds:String = zeroPad(date.getSeconds(), 2);
-		var ms:String = zeroPad(Math.floor((timestamp - Math.floor(timestamp)) * 1000), 3);
-		return '$hours:$minutes:$seconds.$ms';
-	}
-
-	private static function zeroPad(num:Int, digits:Int):String
-	{
-		var str:String = Std.string(num);
-		while (str.length < digits) str = '0$str';
-		return str;
+		return stored != null ? stored : entry;
 	}
 
 	private static function extractModuleName(fileName:String):String
 	{
-		if (fileName == null || fileName == 'unknown') return 'unknown';
+		if (fileName == null || fileName == 'unknown')
+			return 'unknown';
+		var hit:String = moduleByFile.get(fileName);
+		if (hit != null)
+			return hit;
+
 		var parts:Array<String> = fileName.split('/');
 		var last:String = parts[parts.length - 1];
-		if (last.endsWith('.hx')) last = last.substr(0, last.length - 3);
+		if (last.endsWith('.hx'))
+			last = last.substr(0, last.length - 3);
+		if (moduleByFileCount < 512)
+		{
+			moduleByFile.set(fileName, last);
+			moduleByFileCount++;
+		}
 		return last;
 	}
 
@@ -523,152 +431,93 @@ class TraceManager
 	{
 		for (listener in listeners)
 		{
-			try {
+			try
+			{
 				listener(entry);
-			} catch (e:Dynamic) {
-				// listener crash must not break logging
+			}
+			catch (e:Dynamic)
+			{
+				// a listener crash must not break logging
 			}
 		}
 	}
 
 	// -------- query / export --------
 
-	/** Snapshot of all entries in order. */
+	public static function getRing():TraceRing
+	{
+		return ring;
+	}
+
+	public static function getWorker():TraceSinkWorker
+	{
+		return sinks;
+	}
+
+	/** Snapshot of all entries, oldest first. */
 	public static function getAll():Array<TraceEntry>
 	{
-		#if cpp
-		bufferMutex.acquire();
-		#end
-
-		var result:Array<TraceEntry> = [];
-		for (i in 0...bufferCount)
-		{
-			var idx:Int = (bufferCount < MAX_ENTRIES) ? i : (bufferHead + i) % MAX_ENTRIES;
-			result.push(entries[idx]);
-		}
-
-		#if cpp
-		bufferMutex.release();
-		#end
-		return result;
+		return ring.getAll();
 	}
 
 	/** Entry count. */
 	public static function getCount():Int
 	{
-		return bufferCount;
+		return ring.getCount();
 	}
 
 	/**
-	 * Plain-text tail of the ring buffer for the native crash handler.
-	 * The C side keeps it in a fixed buffer, so it is capped on both entry
-	 * count and total characters.
+	 * Plain-text tail of the ring for the native crash handler.
+	 * The C side keeps it in a fixed buffer, so it is capped on both entry count
+	 * and total characters.
 	 */
 	public static function getRecentCrashText(?maxEntries:Int = 150, ?maxChars:Int = 28000):String
 	{
-		var all:Array<TraceEntry> = getAll();
+		var all:Array<TraceEntry> = ring.getAll();
 		var start:Int = all.length - maxEntries;
-		if (start < 0) start = 0;
+		if (start < 0)
+			start = 0;
 
 		var lines:Array<String> = [];
 		for (i in start...all.length)
 		{
 			var e:TraceEntry = all[i];
 			var msg:String = e.message != null ? e.message : '';
-			if (msg.length > 200) msg = msg.substr(0, 200) + '...';
+			if (msg.length > 200)
+				msg = msg.substr(0, 200) + '...';
 			var file:String = e.fileName != null ? e.fileName : '?';
-			lines.push(levelNames[e.level] + ' | ' + file + ':' + e.lineNumber + ' | ' + msg);
+			lines.push(levelName(e.level) + ' | ' + file + ':' + e.lineNumber + ' | ' + msg);
 		}
 		var text:String = lines.join('\n');
-		if (text.length > maxChars) text = '... ' + text.substr(text.length - maxChars);
+		if (text.length > maxChars)
+			text = '... ' + text.substr(text.length - maxChars);
 		return text;
 	}
 
-	/**
-	 * Filter by level/module/text; limit 0 = all.
-	 */
+	/** Filter by level/module/text; limit 0 = all. */
 	public static function getFiltered(?levels:Array<TraceLevel>, ?moduleName:String, ?search:String, ?limit:Int = 0):Array<TraceEntry>
 	{
-		#if cpp
-		bufferMutex.acquire();
-		#end
-
-		var result:Array<TraceEntry> = [];
-		// Lower-cased once: doing it inside the loop re-allocated the same string
-		// for every entry the filter walked.
-		var lowerSearch:String = (search != null && search != '') ? search.toLowerCase() : null;
-
-		for (j in 0...bufferCount)
-		{
-			var idx:Int = (bufferCount < MAX_ENTRIES) ? j : (bufferHead + j) % MAX_ENTRIES;
-			var e:TraceEntry = entries[idx];
-
-			if (levels != null && levels.length > 0 && !levels.contains(e.level))
-				continue;
-
-			if (moduleName != null && moduleName != '' && e.moduleName != moduleName)
-				continue;
-
-			if (lowerSearch != null
-				&& (e.message.toLowerCase().indexOf(lowerSearch) < 0
-					&& e.rawMessage.toLowerCase().indexOf(lowerSearch) < 0
-					&& e.moduleName.toLowerCase().indexOf(lowerSearch) < 0))
-				continue;
-
-			result.push(e);
-
-			if (limit > 0 && result.length >= limit)
-				break;
-		}
-
-		#if cpp
-		bufferMutex.release();
-		#end
-		return result;
+		var modules:Array<String> = (moduleName != null && moduleName != '') ? [moduleName] : null;
+		return ring.filter(levels, modules, search, limit);
 	}
 
 	/** Per-level counts. */
 	public static function getStats():Map<TraceLevel, Int>
 	{
-		#if cpp
-		bufferMutex.acquire();
-		#end
-
-		var stats:Map<TraceLevel, Int> = [
-			DEBUG => 0,
-			INFO  => 0,
-			WARN  => 0,
-			ERROR => 0
+		var counts:Array<Int> = ring.getPerLevel();
+		return [
+			DEBUG => counts[0],
+			INFO  => counts[1],
+			WARN  => counts[2],
+			ERROR => counts[3]
 		];
-
-		for (j in 0...bufferCount)
-		{
-			var idx:Int = (bufferCount < MAX_ENTRIES) ? j : (bufferHead + j) % MAX_ENTRIES;
-			var e:TraceEntry = entries[idx];
-			stats[e.level] = stats[e.level] + 1;
-		}
-
-		#if cpp
-		bufferMutex.release();
-		#end
-		return stats;
 	}
 
-	/** Clear the buffer. */
+	/** Clear the ring (and anything the sinks have not written yet). */
 	public static function clear():Void
 	{
-		#if cpp
-		bufferMutex.acquire();
-		#end
-
-		entries = [];
-		bufferHead = 0;
-		bufferCount = 0;
-		entryId = 0;
-
-		#if cpp
-		bufferMutex.release();
-		#end
+		ring.clear();
+		sinks.clearQueue();
 	}
 
 	/** Export as JSON. */
@@ -681,11 +530,12 @@ class TraceManager
 		{
 			data.push({
 				timestamp: entry.timestamp,
-				level: levelNames[entry.level],
+				level: levelName(entry.level),
 				message: entry.message,
 				file: entry.fileName,
 				line: entry.lineNumber,
-				module: entry.moduleName
+				module: entry.moduleName,
+				repeat: entry.repeatCount
 			});
 		}
 
@@ -697,8 +547,13 @@ class TraceManager
 	{
 		#if sys
 		var json:String = exportToJson(levels, 0);
-		File.saveContent(path, json);
+		sys.io.File.saveContent(path, json);
 		info('trace.exportSaved', 'Trace data saved to: {}', [path]);
 		#end
+	}
+
+	static function levelName(level:TraceLevel):String
+	{
+		return TraceSinkWorker.levelName(level);
 	}
 }

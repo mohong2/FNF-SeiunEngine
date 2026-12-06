@@ -26,7 +26,7 @@ import Discord.DiscordClient;
 #end
 import mohong.Windows;
 import mohong.TraceManager;
-import mohong.TraceConsole;
+import mohong.trace.TraceOverlay;
 import backend.Dialog;
 import backend.SystemDiag;
 import backend.GlErrorWatchdog;
@@ -179,6 +179,9 @@ class Main extends Sprite
 		// closure (online/gui/Alert.hx:159).
 		Lib.current.addChild(new online.gui.Alert());
 		#end
+		// Trace panel. Added last on purpose: it is a debugging overlay and has to be
+		// the topmost sibling, above LoadingScreen / SideUI / Alert.
+		TraceOverlay.install();
 		#if desktop
 		applyWindowMode();
 		Windows.enableDarkMode();
@@ -240,11 +243,6 @@ class Main extends Sprite
         // 初始化 TraceManager（尽早拦截所有 trace() 调用）
         TraceManager.init();
         TraceManager.info('trace.systemInit', 'TraceManager initialized successfully.');
-
-        // Windows 桌面启动 TraceConsole 交互式面板（是否实际输出由 syncWithPrefs/开关决定）
-        #if (desktop && !android)
-        TraceConsole.start();
-        #end
 
         // 桌面端：注册窗口文件拖放（拖 zip / 链接自动安装）
         backend.ModInstaller.init();

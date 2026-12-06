@@ -40,9 +40,11 @@ import states.LoadingState;
 import states.ModState;
 import substates.ModSubState;
 import mohong.TraceManager;
+// Outside the Windows block on purpose: the panel row exists on every platform, only
+// the console half of the old feature was Windows-only.
+import mohong.trace.TraceOverlay;
 #if (desktop && cpp && windows)
 import mohong.Windows;
-import mohong.TraceConsole;
 #end
 #if android
 import android.Tools as AndroidTools;
@@ -267,8 +269,10 @@ class OptionsState extends MusicBeatState
 			'onChangeBadWindow'            => onChangeBadWindow,
 			//'onChangeTailWindowMult'       => onChangeTailWindowMult,
 			'onChangeLanguage'             => onChangeLanguage,
-			'onChangeTraceConsole'         => onChangeTraceConsole,
-			'onChangeTraceConsoleLevel'    => onChangeTraceConsoleLevel,
+			'onChangeTracePanel'           => onChangeTracePanel,
+			'onChangeTraceLevel'           => onChangeTraceLevel,
+			'onChangeTraceTerminal'        => onChangeTraceTerminal,
+			'onChangeTraceLogFile'         => onChangeTraceLogFile,
 			'onClearImageCache'            => onClearImageCache,
 			'onChangeGfxCompression'       => onChangeGfxCompression,
 			'onChangeCompatEngine'         => onChangeCompatEngine,
@@ -2287,41 +2291,43 @@ class OptionsState extends MusicBeatState
 	}
 
 	/**
-	 * Trace Console is an action row ([Press ENTER]), not a checkbox: pressing it opens
-	 * the debug console, pressing it again closes it.
+	 * The panel row is an action ([Press ENTER]), not a checkbox: it opens the trace
+	 * panel and is closed again with Esc, F1 or the panel's own close chip.
 	 *
-	 * What is already attached decides which of the two a press means, and the saved
-	 * preference is kept in sync with the result, so a console that is already there
-	 * (game started from a terminal) keeps or stops receiving output instead of being
-	 * closed behind the player's back:
-	 *   no console        -> open one (the one place allowed to allocate one)
-	 *   one we allocated  -> close it again
-	 *   one we inherited  -> keep it, only toggle whether traces are written to it
-	 *
-	 * Startup never does any of this - see TraceManager.syncWithPrefs().
+	 * Opening it from here is safe on purpose - the panel is an overlay on Lib.current,
+	 * not a state and not a substate, so this menu keeps its scroll position and its
+	 * selection while the panel is up. Both read input from opposite sides of the same
+	 * switch: the panel disables FlxG.keys/FlxG.mouse while it is open, so the menu
+	 * behind it cannot react to the keys the panel is consuming.
 	 */
-	function onChangeTraceConsole()
+	function onChangeTracePanel()
 	{
-		#if (cpp && windows)
-		var hasConsole:Bool = mohong.Windows.hasConsole();
-		var outputOn:Bool = hasConsole && mohong.TraceManager.consoleOutput;
+		TraceOverlay.toggle();
+	}
 
-		// Only a console this process opened is ours to close.
-		if (outputOn && mohong.Windows.consoleOwned)
-			mohong.Windows.freeConsole();
+	/**
+	 * Minimum level for the sinks *and* the starting filter of the panel. The panel
+	 * also has per-level chips, so this is a default rather than a hard gate.
+	 */
+	function onChangeTraceLevel()
+	{
+		mohong.TraceManager.applyConsoleLevel(ClientPrefs.data.traceConsoleLevel);
+	}
 
-		ClientPrefs.data.traceConsoleEnabled = !outputOn;
-		#end
-
+	/**
+	 * Terminal sink. Allocating a console is allowed here and only here: this press is
+	 * the player explicitly asking for a console window, which is why startup can no
+	 * longer pop one up.
+	 */
+	function onChangeTraceTerminal()
+	{
 		mohong.TraceManager.syncWithPrefs(true);
 	}
 
-	function onChangeTraceConsoleLevel()
+	/** Session log (logs/trace.txt). No console is allocated for it. */
+	function onChangeTraceLogFile()
 	{
-		#if (windows)
-		if (!mohong.Windows.hasConsole()) return;
-		#end
-		mohong.TraceManager.applyConsoleLevel(ClientPrefs.data.traceConsoleLevel);
+		mohong.TraceManager.syncWithPrefs(false);
 	}
 
 	/**
