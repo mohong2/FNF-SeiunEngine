@@ -1,7 +1,7 @@
 # SeiunEngine 更新日志 · Changelog
 
-> 完整记录 2026年6月19日 至 11月7日 的所有改进、修复与突破
-> A comprehensive record of every improvement, fix, and breakthrough from June 19 to November 7, 2026.
+> 完整记录 2026年6月19日 至 12月6日 的所有改进、修复与突破
+> A comprehensive record of every improvement, fix, and breakthrough from June 19 to December 6, 2026.
 
 ---
 
@@ -655,9 +655,9 @@
 
 ---
 
-### 2026年11月27日 –（0.2.2 正式版，开发中）
+### 2026年11月27日 – 12月6日（0.2.2 正式版）
 
-> 本条目记录 0.2.2 正式版开发期内**已经落地**的工作。本版尚未完成，条目会随开发继续追加；玩家向公告见 `release-notes/0.2.2.md`（同样标注未完成）。联机预发布阶段（Pre-Online.1 → Pre-Online.3）的最终成果已经进入那份公告，这里不再重复。
+> 本条目记录 0.2.2 正式版周期内**已经落地**的工作；玩家向公告见 `release-notes/0.2.2.md`（2026-12-06 定稿）。联机预发布阶段（Pre-Online.1 → Pre-Online.3）的最终成果已经进入那份公告，这里不再重复。
 
 #### 版本与文档
 
@@ -782,6 +782,55 @@
 - 删除 `traceConsoleEnabled`（语义已由两个出口开关表达）以及 `OptionLoader` 中对应的特判；新增 `traceTerminal` / `traceLogFile` / `traceHotkey`，保留 `traceConsoleLevel`。
 - 新增 `Windows.disableQuickEdit()`：本进程分配的控制台不再因为选中文字而挂起写入。
 - 删除 `source/mohong/TraceConsole.hx` 与从未被调用的 `Windows.reopenConsole()`。
+
+---
+
+### 2026年12月6日 — 流式音频：一块一次唤醒，seek 不再重建声源
+
+#### 代价花在哪
+
+流式路径本身已经正确——PCM 与整段解码逐字节相同、时间基准沿用已经修好的那套——但代价是没人需要的开销：
+
+- **feeder 在轮询**：`StreamSource` 每条流每 5 ms 醒一次，每次先做三次 `alGetSourcei`（每次都要拿 OpenAL 的上下文锁）再把环形队列补满。Inst + 三条人声就是每秒约 600 次唤醒、约 1800 次设备锁，而音频每 93–186 ms 才需要补一次。
+- **EOF 之后还在轮询**：解码器比播放提前约三秒到 EOF（队列是满的），旧的自适应循环把「队列在变短」读成「早点醒」，每首歌结尾都有约 3000 次 1 ms 唤醒把队列排空。
+- **游戏线程和解码器共用一把锁**：`GetTimeMs()` 拿 `queueMutex` 再进 OpenAL，feeder 又在这把锁里做 `alSourceQueueBuffers`——两条线程每帧每条流互相排队。
+- **每个块三次 OpenAL 调用**：`AL_BUFFERS_QUEUED` 每块重查，每块单独 `alSourceQueueBuffers`。
+
+最大的一笔其实不在 Lime：`FlxSound.set_time()` / `pause()` / `resume()` 被实现成 `cleanup()` + `startSound()`，先销毁 `SoundChannel` 再新建。对整段解码的声音只是新开一个 AL source；对流式 buffer，`SoundChannel.stop()` 会走到 `AudioSource.dispose()`——关解码器、删 32 个 AL buffer、join feeder 线程——而 `Sound.play()` 又要重开文件、重建环形队列、再开一条线程。于是每次漂移重同步（`PlayState.stepHit` 在音频钟与帧钟差超过 20 ms 时调 `resyncVocals()`）都会在游戏线程上拆掉最多四条流，那就是帧时间尖峰，听觉上就是卡顿。
+
+#### 原生侧
+
+- **按水位调度**：每次填充后算出「一块将被消费完」的时间（队列满时约 93 ms，追赶时 1 ms），精确睡到那时；暂停 / 停止 / 播完睡在条件变量上，**零**唤醒；EOF 后睡队列尾巴，不再轮询。
+- **批量入队**：环形队列的记录归 feeder 独占，一次唤醒只查一次 `AL_BUFFERS_PROCESSED`、一次 `AL_SOURCE_STATE`，再把所有已解码块一次 `alSourceQueueBuffers` 交出去。
+- **无锁读时间**：`GetTimeMs()` 读 seqlock 发布的快照（队首帧、深度、最后播放帧）加一次 `AL_SAMPLE_OFFSET`；队列只属于 feeder 线程，游戏线程不等解码器，解码器也不等游戏线程。快照之间正好有一块被回收时重试一次，兜底是最后一次**上报**的位置，而不是最后一个已回收的块（那可能整整晚一个环）。
+- **更小的块**：4096 帧（93 ms）× 32 块，而不是 8192 × 16：同样的 2.9 s / 512 KiB 余量、一半的解码突发，一次唤醒最多解四块。
+- **feeder 线程优先级**降到正常以下（Windows `THREAD_PRIORITY_BELOW_NORMAL`，Linux / Android `nice(10)`，Apple `QOS_CLASS_UTILITY`）——解码永远给游戏和混音让路，环形队列负责安全。
+- **seek 预缓冲 3 → 2 块**，一次 seek 静音约 1.5 ms 而不是 3 ms。
+- **`SEIUN_STREAM_TRACE=1`** 每条流释放打一行 `[stream] 12.1s blocks=130 wakes=109 (9.0/s) underruns=0`，没有 profiler 也能回答「为什么卡」。
+
+#### 引擎侧
+
+- `FlxSound.set_time()` 直接 seek 活的声道（`_channel.position = time` → `AudioSource.time` → 原生 seek），只有在声道背后没有 lime 源时才重建。
+- `FlxSound.pause()` 暂停 lime 源并保留声道；`resume()` 恢复，只有暂停期间改过位置才先 seek。
+- `playing` 改成 `_channel != null && !_paused`，保留下来的声道对其它代码仍然读作暂停。
+- `resyncVocals()` 因此从四次销毁 / 新建变成四次原生 seek；`setSongTime()` 与编辑器拖动进度条同样受益。既有的 `prebufferSongAudio()` / `pauseAudioSource()` / `seekAudioToZero()` 兜底继续可用，只是不再承重。
+
+#### 实测
+
+新增一套 `stream-sim` 测试：真正的 feeder 线程与真正的 `dr_mp3` 解码器，对着一台按实时消费帧的模拟 OpenAL 设备跑五个场景（顺序播放、seek、暂停 / 恢复、循环、销毁），文件 12 秒。同一套 harness 只换 `StreamSource.cpp`：
+
+| | 5 ms 轮询 | 事件驱动 |
+|---|---|---|
+| feeder 唤醒（12 秒歌曲） | 2088 | **108** |
+| feeder 唤醒（整套用例） | 5140 | **394** |
+| OpenAL 调用（整套用例） | 15021 | **5728** |
+| 进程 CPU（整套用例） | ~359 ms | **~156 ms** |
+
+两套实现都通过全部断言（队列不跑空、时间单调且与混音器相差约 10 ms 内、FINISHED 与文件长度一致、seek / 暂停 / 循环 / 销毁正确），也就是同样的行为、一小部分开销。
+
+#### 兼容性
+
+`AudioBuffer`、`NativeAudioSource` 与 CFFI 接口不变，上报时间的含义不变（队首 + `AL_SAMPLE_OFFSET`，含单调钳制），交给 OpenAL 的 PCM 仍与整段解码逐字节相同。需要 `lime rebuild windows -64 -release -Dlime-sdl3 -Dhxcpp_api_level=430 -DLIME_VULKAN`（随包的 `lime.ndll` 已重建），引擎侧 `FlxSound` 另需一次正常构建。`docs/audio-streaming.md` 有完整说明，包括踩坑记录（seqlock 重试、EOF 睡眠、为什么偏移从队首算）。
 
 ---
 
@@ -1474,9 +1523,9 @@ The rewrite:
 
 ---
 
-### November 27, 2026 onward (0.2.2, in development)
+### November 27 – December 6, 2026 (0.2.2)
 
-> This entry records what has **actually landed** in the 0.2.2 cycle so far. The version is not finished, and entries will keep being appended; the player-facing notes are in `release-notes/0.2.2.md` (also marked as unfinished). The final state of the online pre-release stage (Pre-Online.1 → Pre-Online.3) now lives in those notes and is not repeated here.
+> This entry records what **actually landed** in the 0.2.2 cycle. The player-facing notes are in `release-notes/0.2.2.md` (finalised on 2026-12-06). The final state of the online pre-release stage (Pre-Online.1 → Pre-Online.3) lives in those notes and is not repeated here.
 
 #### Version and documentation
 
@@ -1650,7 +1699,7 @@ And the largest cost was not in Lime at all. `FlxSound.set_time()` / `pause()` /
 
 #### Measured
 
-New harness `tests/stream-sim`: the real feeder thread and the real `dr_mp3` decoder against a simulated OpenAL device that consumes frames in real time, five scenarios (playthrough, seek, pause/resume, loop, dispose) on a 12 s file. Same harness, only `StreamSource.cpp` swapped:
+A new `stream-sim` harness runs the real feeder thread and the real `dr_mp3` decoder against a simulated OpenAL device that consumes frames in real time, across five scenarios (playthrough, seek, pause/resume, loop, dispose) on a 12 s file. Same harness, only `StreamSource.cpp` swapped:
 
 | | 5 ms polling | event driven |
 |---|---|---|
@@ -1673,5 +1722,5 @@ A huge thank you to all testers — your feedback has been invaluable in shaping
 
 ---
 
-*本日志覆盖 SeiunEngine 自 6.19 至 11.7 全部主要变动。*
-*This changelog covers all significant changes from June 19 to November 7, 2026.*
+*本日志覆盖 SeiunEngine 自 6.19 至 12.6 全部主要变动。*
+*This changelog covers all significant changes from June 19 to December 6, 2026.*
