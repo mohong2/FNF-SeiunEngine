@@ -949,6 +949,14 @@ class PlayState extends MusicBeatState
 		// 这里把异常与调用栈写进 script_log.txt 再原样抛出, 不改变任何行为。
 		try {
 
+		// 引擎兼容自动检测 (Auto): 先叠加本曲的谱面证据, 回放块随后会把录制时的
+		// 版本压上去 (回放优先级更高)。这一步必须早于任何 CompatEngine 读取, 也要
+		// 早于 UI 结构的构建 —— 三个引擎的 UI 树是不一样的。
+		// 必须走 Song.originalChartFormat(): 谱面加载时老谱面的 format 已被归一化成
+		// psych_v1_convert, 直接读 'format' 会把每一首老谱面都当成 1.0.4 写的。
+		var chartFormat:String = (SONG == null) ? null : Song.originalChartFormat(SONG);
+		backend.CompatDetect.enterSong(chartFormat);
+
 		// Everything decoded between here and the end of create() is still the
 		// loading screen: the first drawn frame is the countdown. Marking the
 		// phase lets the load-time compressor take the precache list, countdown
@@ -1153,15 +1161,24 @@ class PlayState extends MusicBeatState
                         Replay.dbgLog('[DEBUG-rpl] PlayState.create replayMode, preparedPath=' + Replay.preparedPath);
                         replayExam.loadFromFile(Replay.preparedPath);
                         Replay.dbgLog('[DEBUG-rpl] PlayState.create frames=' + replayExam.getFrameData().length);
+                        // 回放录制时用的引擎版本压过手动选择与自动检测, 让这一遍回放
+                        // 复现当时的行为; 只写内存, 退出回放自动失效。
+                        backend.CompatDetect.applyReplay(replayExam.recordedEngineCompat);
 			buildRatingsData();
-			if (replayExam.judgementRestoredDifferent)
+			if (replayExam.judgementRestoredDifferent || replayExam.engineRestoredDifferent)
 			{
 				var rInfo:String = (replayExam.judgementRestoreInfo != null && replayExam.judgementRestoreInfo.length > 0)
 					? replayExam.judgementRestoreInfo
-					: Language.get("replayJudgeRestored", "Replay Judgement:");
+					: '';
+				if (replayExam.engineRestoredDifferent)
+				{
+					var eInfo:String = Language.get("replayEngineRestored", "Engine:") + " " + replayExam.recordedEngineCompat;
+					rInfo = (rInfo.length > 0) ? (rInfo + "\n" + eInfo) : eInfo;
+				}
+				if (rInfo.length == 0) rInfo = Language.get("replayJudgeRestored", "Replay Judgement:");
 				backend.Dialog.show(
 					Language.get("replaySettingsRestoredTitle", "Replay Settings Restored"),
-					Language.get("replaySettingsRestoredMsg", "This replay restores the original judgement settings used when it was recorded, so the score stays accurate.\n\n") + rInfo,
+					Language.get("replaySettingsRestoredMsg", "This replay restores the settings it was recorded with, so the score stays accurate.\n\n") + rInfo,
 					'Warning');
 			}
 			// Botplay and practice mode are forced off in replay mode to avoid conflicts
@@ -1193,7 +1210,15 @@ class PlayState extends MusicBeatState
 		persistentDraw = true;
 
 		if (SONG == null)
+		{
 			SONG = Song.loadFromJson('tutorial');
+			backend.CompatDetect.enterSong(Song.originalChartFormat(SONG));
+		}
+
+		// 本曲的版本到这里已经定下来了 (谱面证据 + 回放记录): 钉死它。
+		// 之后在暂停菜单改「引擎兼容模式」只影响下一曲, 不会让正在播放的这首歌
+		// 后半段换一套 UI 结构 (noteGroup/uiGroup 只在 create() 里建立)。
+		CompatEngine.lockSongVersion(CompatEngine.current());
 
 		Conductor.mapBPMChanges(SONG);
 		Conductor.changeBPM(SONG.bpm);
@@ -1802,9 +1827,18 @@ class PlayState extends MusicBeatState
 		judgeRestoreTxt.scrollFactor.set();
 		judgeRestoreTxt.borderSize = 2;
 		judgeRestoreTxt.cameras = [camHUD];
-		judgeRestoreTxt.visible = (replayMode && replayExam != null && replayExam.judgementRestoredDifferent);
-		if (judgeRestoreTxt.visible && replayExam.judgementRestoreInfo != null && replayExam.judgementRestoreInfo.length > 0)
-			judgeRestoreTxt.text = Language.get("replayJudgeRestored", "Replay Judgement:") + " " + replayExam.judgementRestoreInfo;
+		judgeRestoreTxt.visible = (replayMode && replayExam != null
+			&& (replayExam.judgementRestoredDifferent || replayExam.engineRestoredDifferent));
+		if (judgeRestoreTxt.visible)
+		{
+			var restoreLines:Array<String> = [];
+			if (replayExam.judgementRestoredDifferent && replayExam.judgementRestoreInfo != null
+				&& replayExam.judgementRestoreInfo.length > 0)
+				restoreLines.push(Language.get("replayJudgeRestored", "Replay Judgement:") + " " + replayExam.judgementRestoreInfo);
+			if (replayExam.engineRestoredDifferent)
+				restoreLines.push(Language.get("replayEngineRestored", "Engine:") + " " + replayExam.recordedEngineCompat);
+			judgeRestoreTxt.text = restoreLines.join("\n");
+		}
 		add(judgeRestoreTxt);
 
 		if (CompatEngine.isModern()) {
@@ -10760,6 +10794,10 @@ if (CompatEngine.isModern() && hasActiveScripts()) {
 		return (stageBackdrop is LimoStage) ? cast stageBackdrop : null;
 
 	override function destroy() {
+		// 离开曲目: 清掉歌曲级/回放级上下文并解除曲目锁, 下一首重新解析。
+		backend.CompatDetect.leaveSong();
+		CompatEngine.unlockSong();
+
 		// Back to the menus: the watermark is visible again (ClientPrefs.data.showWatermark wins).
 		backend.Watermark.setVisible(true);
 

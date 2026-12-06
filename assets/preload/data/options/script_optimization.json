@@ -1,5 +1,65 @@
 [
 	{
+		"nameKey": "option.compatEngine",
+		"defaultName": "Engine Compatibility",
+		"descKey": "option.compatEngine.desc",
+		"defaultDesc": "Choose which Psych Engine version's mod API/UI to emulate.\nAuto detects it from the mod's scripts and the chart format, and keeps the old behaviour (0.6.3, or 0.7.3 if the old compatibility toggle was on) when there is no evidence.\nNote-related callbacks (onSpawnNote, goodNoteHit, note splash...) adapt automatically.",
+		"variable": "compatEngine",
+		"type": "string",
+		"defaultValue": "Auto",
+		"options": [
+			"Auto",
+			"0.6.3",
+			"0.7.3",
+			"1.0.4"
+		],
+		"onChange": "onChangeCompatEngine"
+	},
+	{
+		"nameKey": "option.luattf",
+		"defaultName": "Lua TTF",
+		"descKey": "option.luattf.desc",
+		"defaultDesc": "Change the font of lua (if lua is not set)",
+		"variable": "luattf",
+		"type": "string",
+		"defaultValue": "English",
+		"options": [
+			"Default TTF",
+			"Language TTF"
+		]
+	},
+	{
+		"nameKey": "option.hscriptErrorHandling",
+		"defaultName": "Hscript's Error Handling",
+		"descKey": "option.hscriptErrorHandling.desc",
+		"defaultDesc": "If selected, Hscript will handle errors the same way as LUA, which may have some impact on Hscript.",
+		"variable": "hscriptErrorHandling",
+		"type": "bool",
+		"defaultValue": true
+	},
+	{
+		"nameKey": "option.ignoreErrorLoopScripts",
+		"defaultName": "Ignore Error-Loop Scripts",
+		"descKey": "option.ignoreErrorLoopScripts.desc",
+		"defaultDesc": "If a Lua/HScript keeps throwing errors every frame, ignore that script\nonce it reaches the error limit instead of spamming errors non-stop.",
+		"variable": "ignoreErrorLoopScripts",
+		"type": "bool",
+		"defaultValue": true
+	},
+	{
+		"nameKey": "option.scriptErrorLimit",
+		"defaultName": "Script Error Limit",
+		"descKey": "option.scriptErrorLimit.desc",
+		"defaultDesc": "How many consecutive errors before a script's repeated error reports are silenced (the script keeps running). 0 = never silence, every error is printed.",
+		"variable": "scriptErrorLimit",
+		"type": "int",
+		"defaultValue": 0,
+		"scrollSpeed": 10,
+		"minValue": 0,
+		"maxValue": 1000,
+		"displayFormat": "%v"
+	},
+	{
 		"nameKey": "option.scriptArgReuse",
 		"defaultName": "Reuse Script Callback Arguments",
 		"descKey": "option.scriptArgReuse.desc",
@@ -25,5 +85,33 @@
 		"variable": "stockBpmStruct",
 		"type": "bool",
 		"defaultValue": false
+	},
+	{
+		"nameKey": "option.traceConsole",
+		"defaultName": "Trace Console",
+		"descKey": "option.traceConsole.desc",
+		"defaultDesc": "Press ENTER to open/close the debug console window. Shows real-time colored trace output.",
+		"variable": "traceConsoleEnabled",
+		"type": "button",
+		"defaultValue": false,
+		"onChange": "onChangeTraceConsole",
+		"platform": "desktop"
+	},
+	{
+		"nameKey": "option.traceConsoleLevel",
+		"defaultName": "Trace Level",
+		"descKey": "option.traceConsoleLevel.desc",
+		"defaultDesc": "Set the minimum trace level displayed in console. DEBUG shows all, ERROR only shows errors.",
+		"variable": "traceConsoleLevel",
+		"type": "string",
+		"defaultValue": "DEBUG",
+		"options": [
+			"DEBUG",
+			"INFO",
+			"WARN",
+			"ERROR"
+		],
+		"onChange": "onChangeTraceConsoleLevel",
+		"platform": "desktop"
 	}
 ]

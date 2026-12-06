@@ -264,7 +264,7 @@ class OptionLoader
 		add('gameplay', 'option.gameplay', 'Gameplay', 'gameplay');
 		add('visuals', 'option.visuals', 'Visuals and UI', 'visuals');
 		add('graphics', 'option.graphics', 'Graphics', 'graphics');
-		add('extra_settings', 'option.advanced', 'Advanced', 'extra_settings');
+		add('extra_settings', 'option.advanced', 'Editor & Debug', 'extra_settings');
 		#if mobile
 		add('android_settings', 'option.android_settings', 'Android Settings', 'android_settings', 'mobile');
 		#end
@@ -559,6 +559,11 @@ class OptionLoader
 					// picked and how much VRAM the session has saved so far.
 					refreshGfxStatus(opt);
 
+				case 'compatEngine':
+					// Same idea for Auto: the second line says what the detector resolved
+					// for the current mod/song, so the player can tell Auto apart from idle.
+					refreshCompatStatus(opt);
+
 				case 'traceConsoleEnabled':
 					#if (desktop && cpp && windows)
 					opt.getValue = function() {
@@ -581,6 +586,20 @@ class OptionLoader
 		if (opt == null) return;
 		if (opt.descriptionBase == null) opt.descriptionBase = opt.description;
 		opt.description = opt.descriptionBase + '\n' + backend.gfx.GfxCompress.statusLine();
+	}
+
+	/**
+	 * Rewrites the live status line under the engine-compatibility row.
+	 *
+	 * The line describes what Auto resolved to for the current mod/song (or that the value
+	 * was chosen manually / forced by a replay), using the same CompatEngine resolution the
+	 * rest of the engine reads, so the text can never disagree with the actual behaviour.
+	 */
+	public static function refreshCompatStatus(opt:Option):Void
+	{
+		if (opt == null) return;
+		if (opt.descriptionBase == null) opt.descriptionBase = opt.description;
+		opt.description = opt.descriptionBase + '\n' + backend.CompatDetect.statusLine();
 	}
 
 	/** Clear caches. Call after language switch or hot-reload. */

@@ -271,6 +271,7 @@ class OptionsState extends MusicBeatState
 			'onChangeTraceConsoleLevel'    => onChangeTraceConsoleLevel,
 			'onClearImageCache'            => onClearImageCache,
 			'onChangeGfxCompression'       => onChangeGfxCompression,
+			'onChangeCompatEngine'         => onChangeCompatEngine,
 			'onChangeShowWatermark'        => onChangeShowWatermark,
 			'onChangeShowNoteOptimizationNotice' => onChangeShowNoteOptimizationNotice,
 			'onClearChartCache'            => onClearChartCache,
@@ -2417,6 +2418,26 @@ class OptionsState extends MusicBeatState
 		if (setOptionsArray == null) return;
 		for (opt in setOptionsArray)
 			if (opt != null && opt.variable == 'gfxCompression') OptionLoader.refreshGfxStatus(opt);
+
+		// The panel under the list is sized from its text, so the description has to be
+		// rasterized again rather than just re-read.
+		descShown = null;
+		requestSettingsDescription();
+	}
+
+	/**
+	 * "Engine Compatibility" row.
+	 *
+	 * The row's description carries the live status line (what Auto resolved to), so it is
+	 * rebuilt here: switching between Auto and a fixed version must say so immediately,
+	 * including the "this song still uses X" note when a song is running.
+	 */
+	function onChangeCompatEngine()
+	{
+		backend.CompatEngine.refresh();
+		if (setOptionsArray == null) return;
+		for (opt in setOptionsArray)
+			if (opt != null && opt.variable == 'compatEngine') OptionLoader.refreshCompatStatus(opt);
 
 		// The panel under the list is sized from its text, so the description has to be
 		// rasterized again rather than just re-read.

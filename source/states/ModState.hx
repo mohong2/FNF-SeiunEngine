@@ -53,6 +53,9 @@ class ModState extends MusicBeatState
 
 	/** Read mod config & populate replacements + window title + icon. */
 	public static function applyModPackConfig(modFolder:String):Void {
+		// 引擎兼容自动检测 (Auto) 的模组级结果在这里算好并缓存: 进曲时只叠加谱面证据。
+		backend.CompatDetect.enterMod(modFolder);
+
 		stateReplacements.clear();
 		substateReplacements.clear();
 		modWindowTitle = null;

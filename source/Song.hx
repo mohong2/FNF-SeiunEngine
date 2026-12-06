@@ -549,6 +549,9 @@ class Song
 		// note re-encoding is left to the reader.
 		var fmt:String = Reflect.field(chart, 'format');
 		if (fmt == null) fmt = 'unknown';
+		// 引擎兼容层要的是文件原本写的 format: 下面的归一化会把老谱面改写成
+		// psych_v1_convert, 之后就分不清 "1.0.4 原生谱面" 和 "被本引擎升级过的老谱面"。
+		Reflect.setField(chart, '__seiunOrigFormat', fmt);
 		var needRewrite:Bool = !fmt.startsWith('psych_v1');
 		if (needRewrite)
 		{
@@ -727,7 +730,10 @@ class Song
 				if ((testData.codenameChart == true || testData.codenameChart == "true") && testData.strumLines != null)
 				{
 					CoolUtil.traceMsg('trace.convertingChart', 'converting CNE chart {} to psych_v1 format...', [nameForError]);
-					return editors.content.CneExport.cneToPsych(rawData);
+					var cneChart:Dynamic = editors.content.CneExport.cneToPsych(rawData);
+					// 这个 psych_v1 是本引擎转出来的, 不是 1.0.4 写的原生谱面。
+					if (cneChart != null) Reflect.setField(cneChart, '__seiunOrigFormat', 'cne');
+					return cneChart;
 				}
 			}
 			catch(e:Dynamic) {}
@@ -750,6 +756,7 @@ class Song
 		{
 			var fmt:String = songJson.format;
 			if (fmt == null) fmt = songJson.format = 'unknown';
+			Reflect.setField(songJson, '__seiunOrigFormat', fmt);
 
 			switch (convertTo)
 			{
@@ -878,10 +885,25 @@ class Song
 	}
 	#end
 
+	/**
+	 * 谱面文件里原本写的 format (`psych_v1` = 1.0.4 写的, 老谱面是 `unknown`)。
+	 *
+	 * 加载时 parseJSON() / tryLoadStreamingInner() 会把老谱面归一化成 `psych_v1_convert`,
+	 * 所以事后读 `format` 已经分不清 "1.0.4 原生" 和 "被本引擎升级过"。引擎兼容检测要的
+	 * 是前者, 因此归一化之前先把原值另存一份。
+	 */
+	public static function originalChartFormat(songObj:Dynamic):String
+	{
+		if (songObj == null) return null;
+		var v:Dynamic = Reflect.field(songObj, '__seiunOrigFormat');
+		if (v == null) v = Reflect.field(songObj, 'format');
+		return (v == null) ? null : Std.string(v);
+	}
+
 	public static function stripRuntimeFields(songObj:Dynamic):Void
 	{
 		if (songObj == null) return;
-		for (field in ['__seiunToken', '__seiunStream', '__seiunReload', '__seiunDomReleased'])
+		for (field in ['__seiunToken', '__seiunStream', '__seiunReload', '__seiunDomReleased', '__seiunOrigFormat'])
 			if (Reflect.hasField(songObj, field)) Reflect.deleteField(songObj, field);
 	}
 

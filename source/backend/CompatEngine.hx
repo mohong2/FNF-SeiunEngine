@@ -5,12 +5,19 @@ import ClientPrefs;
 /**
  * 三引擎兼容层 (Psych Engine 0.6.3 / 0.7.3 / 1.0.4)。
  *
- * 玩家可在 设置 → Gameplay 里通过 `compatEngine` 选择要模拟的引擎版本:
- *   - "Auto"  : 沿用旧行为 —— 若旧版 `compatibility_mode` 开关为 true 则模拟 0.7.3,
- *               否则保持本引擎原生 0.6.3 行为 (向后兼容老存档)。
- *   - "0.6.3" : 强制 0.6.3 API / UI。
- *   - "0.7.3" : 强制 0.7.3 API / UI (等价于旧 compatibility_mode = true)。
- *   - "1.0.4" : 强制 1.0.4 API / UI (在 0.7.3 基础上补充 1.0.4 专属回调等)。
+ * 玩家在 设置 → 脚本 → 引擎兼容模式 里通过 `compatEngine` 选择要模拟的引擎版本:
+ *   - "Auto"   : 自动检测 (见 backend.CompatDetect)。有证据就按证据走; 没证据时
+ *                沿用旧行为 —— 旧版 `compatibility_mode` 开关为 true 则 0.7.3,
+ *                否则原生 0.6.3 (向后兼容老存档)。
+ *   - "0.6.3"  : 强制 0.6.3 API / UI。
+ *   - "0.7.3"  : 强制 0.7.3 API / UI (等价于旧 compatibility_mode = true)。
+ *   - "1.0.4"  : 强制 1.0.4 API / UI (在 0.7.3 基础上补充 1.0.4 专属回调等)。
+ *
+ * 除存档里的选择之外还有两层只在内存里的上下文 (由 CompatDetect 写入, 永不落盘):
+ *   - 模组级 / 歌曲级: Auto 检测的结果;
+ *   - 回放级: 录制该回放时用的版本 (优先级最高, 让回放复现原始行为)。
+ * 再加上 `lockSongVersion()`: 进曲时把本曲版本钉死, 所以曲中改设置只影响下一曲,
+ * 不会出现"后半首歌换了一套 UI 结构"的半生效状态。
  *
  * 由于 Note 相关逻辑已改为缓存池/预加载实现, 所有版本差异都应通过这里的
  * 语义化判断来取 (is063 / is073 / is104 / isModern), 而不是散落各处判断
@@ -26,8 +33,27 @@ class CompatEngine
 	/** 合法取值, 供设置项 / 校验使用。 */
 	public static final VALUES:Array<String> = [AUTO, PE_063, PE_073, PE_104];
 
+	// ── 内存里的上下文层 (永不写存档) ──
+	/** 没有上下文。 */
+	public static inline var CTX_NONE:Int = 0;
+	/** Auto 检测到的模组级版本。 */
+	public static inline var CTX_MOD:Int = 1;
+	/** Auto 检测到的歌曲级版本 (谱面证据叠加)。 */
+	public static inline var CTX_SONG:Int = 2;
+	/** 回放录制时的版本, 压过手动选择。 */
+	public static inline var CTX_REPLAY:Int = 3;
+
+	static var _ctxVersion:String = null;
+	static var _ctxSource:String = '';
+	static var _ctxPrio:Int = CTX_NONE;
+	/** 进曲时钉死的版本 (最高优先级, 离开曲目时清掉)。 */
+	static var _lockVersion:String = null;
+
 	static var _rawSel:String;
 	static var _rawMode:Bool = false;
+	static var _rawCtxVersion:String = null;
+	static var _rawCtxPrio:Int = CTX_NONE;
+	static var _rawLock:String = null;
 	static var _valid:Bool = false;
 	static var _resolved:String = PE_063;
 	static var _c063:Bool = true;
@@ -45,18 +71,106 @@ class CompatEngine
 		var d:SaveVariables = ClientPrefs.data;
 		var sel:String = (d == null) ? null : d.compatEngine;
 		var mode:Bool = (d != null) && d.compatibility_mode;
-		if (_valid && sel == _rawSel && mode == _rawMode) return;
+		if (_valid && sel == _rawSel && mode == _rawMode && _ctxVersion == _rawCtxVersion
+			&& _ctxPrio == _rawCtxPrio && _lockVersion == _rawLock) return;
 
 		_rawSel = sel;
 		_rawMode = mode;
+		_rawCtxVersion = _ctxVersion;
+		_rawCtxPrio = _ctxPrio;
+		_rawLock = _lockVersion;
 		if (sel == null || sel.length == 0 || !VALUES.contains(sel))
 			sel = AUTO;
-		_resolved = (sel == AUTO) ? (mode ? PE_073 : PE_063) : sel;
+		_resolved = computeResolved(sel, mode, false);
 		_c063 = (_resolved == PE_063);
 		_c073 = (_resolved == PE_073);
 		_c104 = (_resolved == PE_104);
 		_cModern = _c073 || _c104;
 		_valid = true;
+	}
+
+	/**
+	 * 优先级: 曲目锁 > 回放记录 > 手动选择 > 自动检测 > 旧兼容开关兜底。
+	 * @param ignoreLock 只看设置本身会解析成什么 (给状态行比较用)。
+	 */
+	static function computeResolved(sel:String, mode:Bool, ignoreLock:Bool):String
+	{
+		if (!ignoreLock && _lockVersion != null) return _lockVersion;
+		if (_ctxVersion != null && _ctxPrio >= CTX_REPLAY) return _ctxVersion;
+		if (sel != AUTO) return sel;
+		if (_ctxVersion != null) return _ctxVersion;
+		return mode ? PE_073 : PE_063;
+	}
+
+	/** 只看存档里的选择会解析成什么, 忽略曲目锁 (设置页用它判断"改动是否要下一曲才生效")。 */
+	public static function previewResolved():String
+	{
+		var d:SaveVariables = ClientPrefs.data;
+		var sel:String = (d == null) ? null : d.compatEngine;
+		var mode:Bool = (d != null) && d.compatibility_mode;
+		if (sel == null || sel.length == 0 || !VALUES.contains(sel))
+			sel = AUTO;
+		return computeResolved(sel, mode, true);
+	}
+
+	/** 写入一层上下文 (version 为 null 等价于清掉这一层)。 */
+	public static function setContext(version:String, source:String, priority:Int):Void
+	{
+		if (version == null || priority <= CTX_NONE)
+		{
+			clearContext(priority);
+			return;
+		}
+		if (priority >= _ctxPrio)
+		{
+			_ctxVersion = version;
+			_ctxSource = source == null ? '' : source;
+			_ctxPrio = priority;
+			_valid = false;
+		}
+	}
+
+	/** 只清掉**正好**是这一层优先级的上下文 (别的层不受影响)。 */
+	public static function clearContext(priority:Int):Void
+	{
+		if (_ctxPrio != CTX_NONE && _ctxPrio == priority)
+		{
+			_ctxVersion = null;
+			_ctxSource = '';
+			_ctxPrio = CTX_NONE;
+			_valid = false;
+		}
+	}
+
+	/** 当前生效的上下文层来源: '' / 'mod' / 'song' / 'modsong' / 'replay'。 */
+	public static function contextSource():String
+	{
+		return (_ctxVersion == null) ? '' : _ctxSource;
+	}
+
+	public static function contextVersion():String
+	{
+		return _ctxVersion;
+	}
+
+	/** 进曲时把本曲的版本钉死, 曲中改设置只影响下一曲。 */
+	public static function lockSongVersion(version:String):Void
+	{
+		if (version == null || version.length == 0) return;
+		_lockVersion = version;
+		_valid = false;
+	}
+
+	public static function unlockSong():Void
+	{
+		if (_lockVersion == null) return;
+		_lockVersion = null;
+		_valid = false;
+	}
+
+	public static function songLocked():Bool
+	{
+		return _lockVersion != null;
 	}
 
 	/**

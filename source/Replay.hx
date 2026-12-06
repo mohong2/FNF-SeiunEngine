@@ -99,6 +99,17 @@ typedef StateRecord = {
 	 * per frame in FrameSave.pressTimes. Kept so the results screen can say what the replay used.
 	 */
 	@:optional var asyncJudge:Bool;
+	/**
+	 * Engine compatibility the replay was recorded with ("0.6.3" / "0.7.3" / "1.0.4").
+	 *
+	 * Playback forces this version for the duration of the replay, the same way the judgement
+	 * windows are forced: a replay exists to reproduce what happened, and a mod script that
+	 * reads ''compatEngine''/''version'' would otherwise branch differently. Never written back
+	 * to the player's settings and cleared when the song ends. Absent on older replays.
+	 */
+	@:optional var engineCompat:String;
+	/** Whether ''engineCompat'' came from the Auto detector instead of a manual choice (informational). */
+	@:optional var autoCompat:Bool;
 	var replayVersion:Int;
 	/** Multi-key: key count while recording (mania+1, used to validate the replay). */
 	@:optional var mania:Int;
@@ -208,6 +219,11 @@ class Replay extends FlxBasic
 	public var judgementRestoredDifferent:Bool = false;
 	/** Description of the judgement windows the replay actually used, e.g. "25/50/70/100 (Marvelous)". */
 	public var judgementRestoreInfo:String = '';
+
+	/** Engine version recorded with the replay (null when the replay predates the field). */
+	public var recordedEngineCompat:String = null;
+	/** True when the replay forces a different engine version than the current resolution. */
+	public var engineRestoredDifferent:Bool = false;
 
 	// ---- replay state ----
 	private var globalTick:Int = 0;
@@ -447,6 +463,9 @@ class Replay extends FlxBasic
 		//var prevTailMult:Float = ClientPrefs.data.tailWindowMult;
 		var prevRatingOffset:Int = ClientPrefs.data.ratingOffset;
 		var prevGuitarHero:Bool = ClientPrefs.data.guitarHeroSustains;
+		// Engine compatibility: the resolution currently in effect (song-level detection already
+		// ran) is what the replay would run with if it did not force anything.
+		var prevEngine:String = backend.CompatEngine.current();
 
 		// Numeric/boolean fields go through lenient conversion (strings/missing/wrong types; replays from any version load)
 		if (stateRecord.songSpeed != null) ps.songSpeed = toFloat(stateRecord.songSpeed, ps.songSpeed);
@@ -508,6 +527,10 @@ class Replay extends FlxBasic
 			ClientPrefs.data.guitarHeroSustains = toBool(stateRecord.guitarHeroSustains);
 			if (ps != null) ps.guitarHeroSustains = ClientPrefs.data.guitarHeroSustains;
 		}
+		if (stateRecord.engineCompat != null && Std.string(stateRecord.engineCompat).length > 0)
+			recordedEngineCompat = Std.string(stateRecord.engineCompat);
+		engineRestoredDifferent = recordedEngineCompat != null && recordedEngineCompat != prevEngine;
+
 		if (stateRecord.replayVersion != null) replayVersion = Std.int(toFloat(stateRecord.replayVersion, 1));
 
 		// Judgement-feel change detection: only report when the replay windows differ from the current settings
@@ -618,6 +641,8 @@ class Replay extends FlxBasic
 			ratingOffset: ClientPrefs.data.ratingOffset,
 			guitarHeroSustains: ClientPrefs.data.guitarHeroSustains,
 			asyncJudge: ClientPrefs.data.asyncJudge,
+			engineCompat: backend.CompatEngine.current(),
+			autoCompat: ClientPrefs.data.compatEngine == backend.CompatEngine.AUTO,
 			replayVersion: ClientPrefs.data.saveReplayData ? 2 : 1,
 			mania: PlayState.mania
 		};
