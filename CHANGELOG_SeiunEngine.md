@@ -1618,6 +1618,55 @@ It no longer depends on a Windows console window. The panel is a plain OpenFL sp
 
 ---
 
+### December 6, 2026 — Streaming audio: one wake per block instead of two hundred per second, and no more channel rebuilds on seek
+
+#### What it cost
+
+The streaming path was already correct - same PCM as a full decode, same time source - but it bought that with work nobody needed. Four separate things:
+
+- **The feeder polled.** `StreamSource` woke every 5 ms per stream, and each wake did three `alGetSourcei` calls (each one takes OpenAL's context lock) before decoding back up to a full ring. With Inst + three vocal tracks that is ~600 wakeups and ~1800 device-lock acquisitions per second, all for audio that only needs topping up once every 93-186 ms.
+- **It kept polling after EOF.** The decoder reaches EOF about three seconds before playback does (the ring is full), and the old self-tuning loop read "the queue is shrinking" as "wake sooner": every song ended with ~3000 one-millisecond wakeups draining the ring.
+- **The game thread and the decoder shared a lock.** `GetTimeMs()` took `queueMutex` and then called into OpenAL, while the feeder held the same mutex across `alSourceQueueBuffers` - also a call that takes the device lock. Two threads queueing behind each other, once per frame per stream.
+- **Every block cost three OpenAL calls.** `AL_BUFFERS_QUEUED` was re-queried per block and each block was queued with its own `alSourceQueueBuffers`.
+
+And the largest cost was not in Lime at all. `FlxSound.set_time()` / `pause()` / `resume()` were implemented as `cleanup()` + `startSound()`: destroy the `SoundChannel`, then `Sound.play()` a new one. For a fully decoded sound that is a new AL source, cheap. For a streamed buffer `SoundChannel.stop()` reaches `AudioSource.dispose()` - close the decoder, delete 32 AL buffers, join the feeder thread - and `Sound.play()` reopens the file, rebuilds the ring and spawns a new thread. So every drift resync (`PlayState.stepHit` fires `resyncVocals()` when the audio clock and the frame clock disagree by more than 20 ms) tore down and rebuilt up to four streams **on the game thread**. That is the frame-time spike, and the gap is the audible stutter.
+
+#### Native side
+
+- **Water-mark scheduling.** After each fill the feeder computes when one block will have been consumed (`queuedMs - (ring-1) x blockMs`, ~93 ms when full, 1 ms while catching up) and sleeps exactly that long. Paused, stopped or finished streams sleep on the condition variable with **zero** wakeups. After EOF it sleeps for the queued tail instead of polling it.
+- **Batched queueing.** The feeder owns the ring bookkeeping, so a wake does exactly one `AL_BUFFERS_PROCESSED` and one `AL_SOURCE_STATE` query, then hands every decoded block over in a single `alSourceQueueBuffers` call.
+- **Lock-free time.** `GetTimeMs()` reads a seqlock-published snapshot (queue head frame, depth, last played frame) and one `AL_SAMPLE_OFFSET`. The queue belongs to the feeder thread alone; the game thread never waits for the decoder and the decoder never waits for the game thread. A retry covers the case where a block is retired between the two reads, and the fallback is the last *reported* position, never the last retired block (which can be a whole ring behind).
+- **Smaller blocks.** 4096 frames (93 ms) instead of 8192, 32 of them instead of 16: same 2.9 s / 512 KiB of slack, half the decode burst, at most four blocks decoded per wake.
+- **Feeder thread priority** drops below normal (Windows `THREAD_PRIORITY_BELOW_NORMAL`, Linux/Android `nice(10)`, Apple `QOS_CLASS_UTILITY`) - decoding always yields to the game and the mixer, the ring is what makes it safe.
+- **Seek prebuffer 3 -> 2 blocks**, so a seek silences the stream for ~1.5 ms instead of ~3 ms.
+- **`SEIUN_STREAM_TRACE=1`** prints one line per released stream (`[stream] 12.1s blocks=130 wakes=109 (9.0/s) underruns=0`), which is how a field report about stutter can be answered without a profiler.
+
+#### Engine side
+
+- `FlxSound.set_time()` seeks the live channel (`_channel.position = time` -> `AudioSource.time` -> native seek) and only rebuilds when no lime source is behind the channel.
+- `FlxSound.pause()` pauses the lime source and keeps the channel; `resume()` resumes it, seeking first only if the position was changed while paused.
+- `playing` is now `_channel != null && !_paused`, so a kept channel still reads as paused to everything that asks.
+- `resyncVocals()` therefore becomes four native seeks instead of four destroy/create cycles; `setSongTime()` and the editor's scrubbing get the same treatment. The existing `prebufferSongAudio()` / `pauseAudioSource()` / `seekAudioToZero()` workarounds keep working and simply stop being load-bearing.
+
+#### Measured
+
+New harness `tests/stream-sim`: the real feeder thread and the real `dr_mp3` decoder against a simulated OpenAL device that consumes frames in real time, five scenarios (playthrough, seek, pause/resume, loop, dispose) on a 12 s file. Same harness, only `StreamSource.cpp` swapped:
+
+| | 5 ms polling | event driven |
+|---|---|---|
+| feeder wakes, 12 s song | 2088 | **108** |
+| feeder wakes, whole suite | 5140 | **394** |
+| OpenAL calls, whole suite | 15021 | **5728** |
+| process CPU, whole suite | ~359 ms | **~156 ms** |
+
+Both implementations pass every assertion (ring never runs dry, time monotonic and within ~10 ms of the mixer, FINISHED with the file length, seek/pause/loop/dispose correct), so this is the same behaviour for a fraction of the work.
+
+#### Compatibility
+
+`AudioBuffer`, `NativeAudioSource` and the CFFI surface are unchanged, the reported time keeps the same meaning (queue head + `AL_SAMPLE_OFFSET`, monotonic clamp included) and the PCM handed to OpenAL is still byte-identical to a full decode. A `lime rebuild windows -64 -release -Dlime-sdl3 -Dhxcpp_api_level=430 -DLIME_VULKAN` is required (the shipped `lime.ndll` here has been rebuilt), and the engine needs a normal rebuild for the `FlxSound` half. `docs/audio-streaming.md` has the full write-up, including the pitfalls (seqlock retry, EOF sleeping, why the offset is measured from the queue head).
+
+---
+
 ### Acknowledgments
 
 A huge thank you to all testers — your feedback has been invaluable in shaping SeiunEngine into what it is today.

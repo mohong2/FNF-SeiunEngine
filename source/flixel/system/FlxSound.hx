@@ -495,8 +495,32 @@ class FlxSound extends FlxBasic
 	 */
 	public function resume():FlxSound
 	{
-		if (_paused)
-			startSound(_time);
+		if (!_paused)
+			return this;
+
+		if (_channel != null)
+		{
+			// A position assigned while paused only lands here: seek the living
+			// source (a native seek for streams) instead of rebuilding the channel.
+			try
+			{
+				if (Math.abs(_channel.position - _time) > 1.0)
+					_channel.position = _time;
+			}
+			catch (e:Dynamic) {}
+
+			if (resumeChannel())
+			{
+				_paused = false;
+				active = true;
+				return this;
+			}
+
+			cleanup(false, false);
+		}
+
+		_paused = false;
+		startSound(_time);
 		return this;
 	}
 
@@ -509,6 +533,19 @@ class FlxSound extends FlxBasic
 			return this;
 
 		_time = _channel.position;
+
+		// Keep the channel (and its lime AudioSource) alive. Destroying it costs
+		// nothing for a fully decoded sound, but a streamed buffer owns its
+		// decoder, ring and feeder thread: stop() tears all of that down and
+		// resume() then pays for a fresh file open + decode + seek. A lime source
+		// can pause in place for the price of one native call.
+		if (pauseChannel())
+		{
+			_paused = true;
+			active = false;
+			return this;
+		}
+
 		_paused = true;
 		cleanup(false, false);
 		return this;
@@ -638,6 +675,51 @@ class FlxSound extends FlxBasic
 		_appliedVolume = -1;
 		_appliedPan = -2;
 		_appliedPitch = -999;
+	}
+
+	/**
+	 * Pauses the lime source behind the current channel, if there is one.
+	 *
+	 * @return	true when a source was paused (false means: no live source, the
+	 *          caller has to fall back to destroying the channel).
+	 */
+	function pauseChannel():Bool
+	{
+		var source:lime.media.AudioSource = getAudioSource(_channel);
+
+		if (source == null)
+			return false;
+
+		try
+		{
+			source.pause();
+			return true;
+		}
+		catch (e:Dynamic) {}
+
+		return false;
+	}
+
+	/**
+	 * Resumes the lime source behind the current channel, if there is one.
+	 *
+	 * @return	true when a source was resumed.
+	 */
+	function resumeChannel():Bool
+	{
+		var source:lime.media.AudioSource = getAudioSource(_channel);
+
+		if (source == null)
+			return false;
+
+		try
+		{
+			source.play();
+			return true;
+		}
+		catch (e:Dynamic) {}
+
+		return false;
 	}
 
 	/**
@@ -794,7 +876,8 @@ class FlxSound extends FlxBasic
 
 	inline function get_playing():Bool
 	{
-		return _channel != null;
+		// A paused sound keeps its channel (see pause()), but it is not playing.
+		return _channel != null && !_paused;
 	}
 
 	inline function get_volume():Float
@@ -836,6 +919,20 @@ class FlxSound extends FlxBasic
 
 	function set_time(time:Float):Float
 	{
+		// A live lime source can move its playhead in place. Rebuilding the channel
+		// used to be the only way, and for a streaming buffer that means reopening
+		// the file, refilling the ring and spawning a new feeder thread - the whole
+		// cost of starting the song, paid again on every seek (drift resyncs,
+		// editors scrubbing, scripted jumps).
+		if (playing && _channel != null && getAudioSource(_channel) != null)
+		{
+			if (time < 0)
+				time = 0;
+
+			_channel.position = time;
+			return _time = time;
+		}
+
 		if (playing)
 		{
 			cleanup(false, true);
