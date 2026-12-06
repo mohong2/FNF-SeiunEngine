@@ -509,18 +509,24 @@ class FunkinLua {
 				return false;
 			}
 
-			var killMe:Array<String> = obj.split('.');
-			var leObj:FlxSprite = getObjectDirectly(killMe[0]);
-			if(killMe.length > 1) {
-				leObj = getVarInArray(getPropertyLoopThingWhatever(killMe), killMe[killMe.length-1]);
-			}
+			// 目标必须是精灵。以前这里是 Dynamic -> FlxSprite 的免检赋值：脚本写
+			// setSpriteShader('camGame', ...) 时 getObjectDirectly 会返回 PlayState.camGame
+			// (一个 PsychCamera)，而后续的 `leObj.shader = ...` 按 FlxSprite 的字段偏移
+			// 直接写进相机对象 —— hxcpp 下就是内存被污染，轻则相机不画（黑屏）重则崩溃。
+			// resolveSpriteByTag() 做同一套解析，但会类型检查。
+			var leObj:FlxSprite = resolveSpriteByTag(obj);
 
 			if(leObj != null) {
 				var arr:Array<String> = (PlayState.instance != null) ? PlayState.instance.runtimeShaders.get(shader) : null;
+				if(arr == null || arr[0] == null) {
+					luaTrace('setSpriteShader: shader "$shader" has no source (initLuaShader failed?)', false, false, FlxColor.RED);
+					return false;
+				}
 				ensureSpriteFrame(leObj);
 				leObj.shader = new FlxRuntimeShader(arr[0], arr[1]);
 				return true;
 			}
+			luaTrace('setSpriteShader: "$obj" is not a sprite (a camera/state cannot take a sprite shader)', false, false, FlxColor.RED);
 			#else
 			luaTrace("setSpriteShader: Platform unsupported for Runtime Shaders!", false, false, FlxColor.RED);
 			#end
@@ -2038,7 +2044,7 @@ class FunkinLua {
 		// gay ass tweens
 		Lua_helper.add_callback(lua, "doTweenX", function(tag:String, vars:String, value:Dynamic, duration:Float, ?ease:String = 'linear') {
 			var penisExam:Dynamic = tweenShit(tag, vars);
-			if(penisExam != null) {
+			if(penisExam != null && canTweenProperty(penisExam, 'x')) {
 				var tweens = getStateModchartTweens();
 				if(tweens != null) tweens.set(tag, FlxTween.tween(penisExam, {x: value}, duration, {ease: getFlxEaseByString(ease),
 					onComplete: function(twn:FlxTween) {
@@ -2052,7 +2058,7 @@ class FunkinLua {
 		});
 		Lua_helper.add_callback(lua, "doTweenY", function(tag:String, vars:String, value:Dynamic, duration:Float, ?ease:String = 'linear') {
 			var penisExam:Dynamic = tweenShit(tag, vars);
-			if(penisExam != null) {
+			if(penisExam != null && canTweenProperty(penisExam, 'y')) {
 				var tweens = getStateModchartTweens();
 				if(tweens != null) tweens.set(tag, FlxTween.tween(penisExam, {y: value}, duration, {ease: getFlxEaseByString(ease),
 					onComplete: function(twn:FlxTween) {
@@ -2066,7 +2072,7 @@ class FunkinLua {
 		});
 		Lua_helper.add_callback(lua, "doTweenAngle", function(tag:String, vars:String, value:Dynamic, duration:Float, ?ease:String = 'linear') {
 			var penisExam:Dynamic = tweenShit(tag, vars);
-			if(penisExam != null) {
+			if(penisExam != null && canTweenProperty(penisExam, 'angle')) {
 				var tweens = getStateModchartTweens();
 				if(tweens != null) tweens.set(tag, FlxTween.tween(penisExam, {angle: value}, duration, {ease: getFlxEaseByString(ease),
 					onComplete: function(twn:FlxTween) {
@@ -2080,7 +2086,7 @@ class FunkinLua {
 		});
 		Lua_helper.add_callback(lua, "doTweenAlpha", function(tag:String, vars:String, value:Dynamic, duration:Float, ?ease:String = 'linear') {
 			var penisExam:Dynamic = tweenShit(tag, vars);
-			if(penisExam != null) {
+			if(penisExam != null && canTweenProperty(penisExam, 'alpha')) {
 				var tweens = getStateModchartTweens();
 				if(tweens != null) tweens.set(tag, FlxTween.tween(penisExam, {alpha: value}, duration, {ease: getFlxEaseByString(ease),
 					onComplete: function(twn:FlxTween) {
@@ -2094,7 +2100,7 @@ class FunkinLua {
 		});
 		Lua_helper.add_callback(lua, "doTweenZoom", function(tag:String, vars:String, value:Dynamic, duration:Float, ?ease:String = 'linear') {
 			var penisExam:Dynamic = tweenShit(tag, vars);
-			if(penisExam != null) {
+			if(penisExam != null && canTweenProperty(penisExam, 'zoom')) {
 				var tweens = getStateModchartTweens();
 				if(tweens != null) tweens.set(tag, FlxTween.tween(penisExam, {zoom: value}, duration, {ease: getFlxEaseByString(ease),
 					onComplete: function(twn:FlxTween) {
@@ -2108,7 +2114,7 @@ class FunkinLua {
 		});
 		Lua_helper.add_callback(lua, "doTweenColor", function(tag:String, vars:String, targetColor:String, duration:Float, ?ease:String = 'linear') {
 			var penisExam:Dynamic = tweenShit(tag, vars);
-			if(penisExam != null) {
+			if(penisExam != null && canTweenProperty(penisExam, 'color')) {
 				var color:Int = safeColor(targetColor);
 
 				var curColor:FlxColor = penisExam.color;
@@ -4745,6 +4751,13 @@ class FunkinLua {
 		return obj;
 	}
 
+/**
+ * 每个模组只提示一次"没有 data/settings.json"。
+ * getModSetting() 以前每次调用都 warn —— 模组把 getModSetting 放在逐帧路径上时
+ * （Untold Loneliness 的 boxFunkin_UI.lua 就是这样）整条日志会被刷爆。
+ */
+static var _missingSettingsWarned:Map<String, Bool> = [];
+
 public static function getModSetting(saveTag:String, ?modName:String = null):Dynamic {
 	#if MODS_ALLOWED
     if(FlxG.save.data.modSettings == null)
@@ -4783,7 +4796,11 @@ public static function getModSetting(saveTag:String, ?modName:String = null):Dyn
         }
         return settings.get(saveTag);
     } else {
-        TraceManager.warn('trace.lua.modSettingsNotFound', 'Mod settings not found: {}', [path]);
+        if (_missingSettingsWarned == null) _missingSettingsWarned = [];
+        if (!_missingSettingsWarned.exists(path)) {
+            _missingSettingsWarned.set(path, true);
+            TraceManager.warn('trace.lua.modSettingsNotFound', 'Mod settings not found: {}', [path]);
+        }
 
         return null;
     }
@@ -5257,41 +5274,21 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 			return true;
 		}
 
-		var foldersToCheck:Array<String> = [Paths.mods('shaders/')];
-		if(Paths.currentModDirectory != null && Paths.currentModDirectory.length > 0)
-			foldersToCheck.insert(0, Paths.mods(Paths.currentModDirectory + '/shaders/'));
-
-		for(mod in Paths.getGlobalMods())
-			foldersToCheck.insert(0, Paths.mods(mod + '/shaders/'));
-		
-		for (folder in foldersToCheck)
+		// 唯一链（backend.ModAssets）：当前模组 → 全局模组 → mods/shaders/。
+		// 全局模组以前被插到链首，同名 rain/adjustColor 之类会被顶掉；
+		// uniform 契约不同的 shader 会让整条 camGame 滤镜链输出黑（见 docs/mod-isolation-scheme.md）。
+		var folder:String = backend.ModAssets.shaderLayer(name);
+		if (folder != null)
 		{
-			if(FileSystem.exists(folder))
-			{
-				var frag:String = folder + name + '.frag';
-				var vert:String = folder + name + '.vert';
-				var found:Bool = false;
-				if(FileSystem.exists(frag))
-				{
-					frag = File.getContent(frag);
-					found = true;
-				}
-				else frag = null;
-
-				if(FileSystem.exists(vert))
-				{
-					vert = File.getContent(vert);
-					found = true;
-				}
-				else vert = null;
-
-				if(found)
-				{
-					if (PlayState.instance != null)
-						PlayState.instance.runtimeShaders.set(name, [frag, vert]);
-					return true;
-				}
-			}
+			var frag:String = folder + name + '.frag';
+			var vert:String = folder + name + '.vert';
+			if(FileSystem.exists(frag)) frag = File.getContent(frag);
+			else frag = null;
+			if(FileSystem.exists(vert)) vert = File.getContent(vert);
+			else vert = null;
+			if (PlayState.instance != null)
+				PlayState.instance.runtimeShaders.set(name, [frag, vert]);
+			return true;
 		}
 		luaTrace('Missing shader $name .frag AND .vert files!', false, false, FlxColor.RED);
 		#else
@@ -5415,6 +5412,28 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 				tween.destroy();
 				vars.remove(tag);
 			}
+		}
+	}
+
+	/**
+	 * Whether FlxTween can start on this target/property pair.
+	 *
+	 * VarTween.setStartValues() throws "The object does not have the property X" when the
+	 * target lacks the field, and that throw used to kill the whole frame (and, inside
+	 * PlayState.create(), get flattened to a single stack frame by the catch/rethrow).
+	 * Mods do call doTweenZoom(tag, 'someSprite') even though only a camera has zoom,
+	 * so probe first and report instead of crashing.
+	 */
+	static function canTweenProperty(obj:Dynamic, field:String):Bool
+	{
+		if (obj == null) return false;
+		try
+		{
+			return Reflect.getProperty(obj, field) != null;
+		}
+		catch (e:Dynamic)
+		{
+			return false;
 		}
 	}
 

@@ -624,6 +624,23 @@ class FlxSound extends FlxBasic
 	}
 
 	/**
+	 * Forces the next `updateTransform()` to push volume/pan/pitch to the native
+	 * channel even when the values did not change.
+	 *
+	 * The `_applied*` cache above assumes FlxSound owns every write to the channel.
+	 * Code that pokes the `lime.media.AudioSource` directly (PlayState's
+	 * seekAudioToZero() restarts the source after a pre-buffer) can have its
+	 * transform reset by lime, and the cache would then skip the restore - the song
+	 * keeps playing at whatever volume the source ended up with.
+	 */
+	public inline function invalidateTransform():Void
+	{
+		_appliedVolume = -1;
+		_appliedPan = -2;
+		_appliedPitch = -999;
+	}
+
+	/**
 	 * Resolves the `lime.media.AudioSource` behind a `flash.media.SoundChannel`.
 	 *
 	 * openfl 9.5.2 renamed the private `SoundChannel` field `__source` to `__audioSource`
@@ -719,6 +736,8 @@ class FlxSound extends FlxBasic
 		}
 
 		active = false;
+		// The channel is gone: the next one gets a fresh transform.
+		invalidateTransform();
 
 		if (resetPosition)
 		{

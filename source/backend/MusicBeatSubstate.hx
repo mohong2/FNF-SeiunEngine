@@ -416,24 +416,16 @@ class MusicBeatSubstate extends FlxSubState
 			FlxG.log.warn('Shader $name was already initialized!');
 			return true;
 		}
-		// Same order as MusicBeatState.initLuaShader: the current mod wins, a global
-		// mod's copy is only a fallback.
-		var foldersToCheck:Array<String> = [Paths.mods('shaders/')];
-		if (Paths.currentModDirectory != null && Paths.currentModDirectory.length > 0)
-			foldersToCheck.insert(0, Paths.mods(Paths.currentModDirectory + '/shaders/'));
-		for (mod in Paths.getGlobalMods())
-			foldersToCheck.push(Paths.mods(mod + '/shaders/'));
-		for (folder in foldersToCheck) {
-			if (FileSystem.exists(folder)) {
-				var frag:String = folder + name + '.frag';
-				var vert:String = folder + name + '.vert';
-				var found:Bool = false;
-				if (FileSystem.exists(frag)) { frag = File.getContent(frag); found = true; } else frag = null;
-				if (FileSystem.exists(vert)) { vert = File.getContent(vert); found = true; } else vert = null;
-				if (found) { runtimeShaders.set(name, [frag, vert]); return true; }
-			}
+		// 同上：唯一链，当前模组优先。
+		var folder:String = backend.ModAssets.shaderLayer(name);
+		if (folder != null) {
+			var frag:String = folder + name + '.frag';
+			var vert:String = folder + name + '.vert';
+			if (FileSystem.exists(frag)) frag = File.getContent(frag); else frag = null;
+			if (FileSystem.exists(vert)) vert = File.getContent(vert); else vert = null;
+			runtimeShaders.set(name, [frag, vert]);
+			return true;
 		}
-		FlxG.log.warn('Missing shader $name .frag AND .vert files!');
 		return false;
 	}
 	#end

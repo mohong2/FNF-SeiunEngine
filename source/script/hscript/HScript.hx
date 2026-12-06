@@ -169,31 +169,15 @@ class HScript
 	}
 
 	static function loadGlobalScripts():Void {
-		var filesPushed:Array<String> = [];
-		var foldersToCheck:Array<String> = [Paths.getPreloadPath('hscripts/')];
-
-		#if MODS_ALLOWED
-		foldersToCheck.insert(0, Paths.mods('hscripts/'));
-		if (Paths.currentModDirectory != null && Paths.currentModDirectory.length > 0)
-			foldersToCheck.insert(0, Paths.mods(Paths.currentModDirectory + '/hscripts/'));
-		for (mod in Paths.getGlobalMods())
-			foldersToCheck.insert(0, Paths.mods(mod + '/hscripts/'));
-		#end
-
-		for (folder in foldersToCheck) {
-			if (!FileSystem.exists(folder)) continue;
-			for (file in FileSystem.readDirectory(folder)) {
-				// Same filenames in different mods are distinct scripts. The path,
-				// not the basename, defines identity; priority is folder order.
-				var scriptPath:String = folder + file;
-				if (!isHscriptFile(file) || filesPushed.contains(scriptPath)) continue;
-				try {
-					var script = new HScript(scriptPath);
-					globalScripts.push(script);
-					filesPushed.push(scriptPath);
-				} catch (e:Dynamic) {
-					TraceManager.error('trace.hscript.globalFailed', 'Failed to load global hscript: {} - {}', [file, e]);
-				}
+		// 唯一链：同名只跑赢家（当前模组优先），执行顺序 assets → mods/ → 全局 → 当前模组。
+		var plan:Array<{name:String, path:String}> = backend.ModAssets.scriptPlan('hscripts/', [Paths.getPreloadPath('hscripts/')]);
+		for (entry in plan) {
+			if (!isHscriptFile(entry.name)) continue;
+			try {
+				var script = new HScript(entry.path);
+				globalScripts.push(script);
+			} catch (e:Dynamic) {
+				TraceManager.error('trace.hscript.globalFailed', 'Failed to load global hscript: {} - {}', [entry.name, e]);
 			}
 		}
 	}
@@ -1305,11 +1289,9 @@ class HScript
 		var relative = cl.join("/");
 		var candidates:Array<String> = [];
 		#if MODS_ALLOWED
-		candidates.push(Paths.mods('hscripts/$relative'));
-		if (Paths.currentModDirectory != null && Paths.currentModDirectory.length > 0)
-			candidates.push(Paths.mods(Paths.currentModDirectory + '/hscripts/$relative'));
-		for (mod in Paths.getGlobalMods())
-			candidates.push(Paths.mods(mod + '/hscripts/$relative'));
+		// 当前模组优先；mods/hscripts 只是最低优先级的兜底。
+		var hit:String = backend.ModAssets.resolve('hscripts/$relative');
+		if (hit != null) candidates.push(hit);
 		#end
 		candidates.push(Paths.getPreloadPath('hscripts/$relative'));
 

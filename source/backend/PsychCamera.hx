@@ -1,5 +1,7 @@
 package backend;
 
+import openfl.filters.BitmapFilter;
+
 // PsychCamera handles followLerp based on elapsed
 // and stops camera from snapping at higher framerates
 
@@ -17,10 +19,44 @@ class PsychCamera extends FlxCamera
 		updateFlash(elapsed);
 		updateFade(elapsed);
 
-		flashSprite.filters = filtersEnabled ? filters : null;
+		// updateFlash/updateFade run user completion callbacks, which are allowed to
+		// remove (and therefore destroy()) this camera - e.g. cam.fade(..., callback)
+		// calling FlxG.cameras.remove(cam, true). destroy() nulls flashSprite.
+		if (flashSprite == null)
+			return;
+
+		// OpenFL's filters setter clones every filter and marks the whole display list
+		// render-dirty, so writing it every frame is a per-frame allocation + a full-tree
+		// dirty flag. A mod that mounts seven camera shaders would pay seven clones per
+		// camera per frame for nothing: the uniforms (uTime, blurWidth, ...) live on the
+		// shared Shader object, not on the filter. Only re-apply when the array really
+		// changed - by identity *or* by content, because scripts do push() into
+		// cam.filters in place and that never changes the reference.
+		var desiredFilters:Null<Array<BitmapFilter>> = filtersEnabled ? filters : null;
+		if (filtersDiffer(desiredFilters, _appliedFilterList))
+		{
+			// Keep a copy, so this array can never be the caller's array (an in-place push
+			// is then visible next frame) and so later mutation of ours is impossible.
+			_appliedFilterList = desiredFilters == null ? null : desiredFilters.copy();
+			flashSprite.filters = desiredFilters;
+		}
 
 		updateFlashSpritePosition();
 		updateShake(elapsed);
+	}
+
+	/** Last filter array actually pushed to flashSprite (a copy, never the caller's). */
+	var _appliedFilterList:Null<Array<BitmapFilter>> = null;
+
+	/** Null-safe identity + element comparison for two filter arrays. */
+	static function filtersDiffer(a:Null<Array<BitmapFilter>>, b:Null<Array<BitmapFilter>>):Bool
+	{
+		if (a == b) return false;
+		if (a == null || b == null) return true;
+		if (a.length != b.length) return true;
+		for (i in 0...a.length)
+			if (a[i] != b[i]) return true;
+		return false;
 	}
 
 	public function updateFollowDelta(?elapsed:Float = 0):Void

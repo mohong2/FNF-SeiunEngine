@@ -1955,77 +1955,48 @@ class PlayState extends MusicBeatState
 
 		// SONG SPECIFIC SCRIPTS
 		#if LUA_ALLOWED
-		var filesPushed:Array<String> = [];
-		var foldersToCheck:Array<String> = [Paths.getPreloadPath('data/' + Paths.formatToSongPath(SONG.song) + '/')];
-
-		#if MODS_ALLOWED
-		foldersToCheck.insert(0, Paths.mods('data/' + Paths.formatToSongPath(SONG.song) + '/'));
-		if(Paths.currentModDirectory != null && Paths.currentModDirectory.length > 0)
-			foldersToCheck.insert(0, Paths.mods(Paths.currentModDirectory + '/data/' + Paths.formatToSongPath(SONG.song) + '/'));
-
-		for(mod in Paths.getGlobalMods())
-			foldersToCheck.insert(0, Paths.mods(mod + '/data/' + Paths.formatToSongPath(SONG.song) + '/' ));// using push instead of insert because these should run after everything else
-		#end
+		var luaSongDir:String = 'data/' + Paths.formatToSongPath(SONG.song) + '/';
 
 		// 诊断: 把模组/歌曲脚本的搜索路径与结果写进 logs/script_log.txt。
 		backend.ScriptLog.write('scan', 'song=' + SONG.song + ' path=' + Paths.formatToSongPath(SONG.song)
 			+ ' currentMod=' + Paths.currentModDirectory + ' globalMods=[' + Paths.getGlobalMods().join(",") + ']');
 
-		for (folder in foldersToCheck)
+		// 同名只跑赢家（当前模组优先）；执行顺序 assets → mods/ → 全局 → 当前模组。
+		// 旧实现把全局模组 insert(0) 到链首，全局模组的同名脚本会顶掉歌曲模组的。
+		var luaSongPlan:Array<{name:String, path:String}> = backend.ModAssets.scriptPlan(luaSongDir, [Paths.getPreloadPath(luaSongDir)]);
+		var luaLoaded:Int = 0;
+		for (entry in luaSongPlan)
 		{
-			var loadedHere:Int = 0;
-			var folderExists:Bool = FileSystem.exists(folder);
-			if(folderExists)
+			if(entry.name.endsWith('.lua'))
 			{
-				for (file in FileSystem.readDirectory(folder))
-				{
-					if(file.endsWith('.lua') && !filesPushed.contains(file))
-					{
-						luaArray.push(new FunkinLua(folder + file));
-						filesPushed.push(file);
-						loadedHere++;
-					}
-				}
+				luaArray.push(new FunkinLua(entry.path));
+				luaLoaded++;
 			}
-			backend.ScriptLog.write('folder', (folderExists ? 'ok      ' : 'MISSING ') + folder + '  lua=' + loadedHere);
 		}
+		backend.ScriptLog.write('plan', luaSongDir + ' -> ' + luaLoaded + ' lua (' + luaSongPlan.length + ' files)');
 		#end
 
 		// SONG SPECIFIC HSCRIPTS
 		#if HSCRIPT_ALLOWED
-		var hscriptSongFilesPushed:Array<String> = [];
-		var hscriptSongFolders:Array<String> = [Paths.getPreloadPath('data/' + Paths.formatToSongPath(SONG.song) + '/')];
-
-		#if MODS_ALLOWED
-		hscriptSongFolders.insert(0, Paths.mods('data/' + Paths.formatToSongPath(SONG.song) + '/'));
-		if(Paths.currentModDirectory != null && Paths.currentModDirectory.length > 0)
-			hscriptSongFolders.insert(0, Paths.mods(Paths.currentModDirectory + '/data/' + Paths.formatToSongPath(SONG.song) + '/'));
-
-		for(mod in Paths.getGlobalMods())
-			hscriptSongFolders.insert(0, Paths.mods(mod + '/data/' + Paths.formatToSongPath(SONG.song) + '/'));
-		#end
-
-		for (folder in hscriptSongFolders)
+		var hxSongDir:String = 'data/' + Paths.formatToSongPath(SONG.song) + '/';
+		var hxSongPlan:Array<{name:String, path:String}> = backend.ModAssets.scriptPlan(hxSongDir, [Paths.getPreloadPath(hxSongDir)]);
+		var hxLoaded:Int = 0;
+		for (entry in hxSongPlan)
 		{
-			if(FileSystem.exists(folder))
+			if(HScript.isHscriptFile(entry.name))
 			{
-				for (file in FileSystem.readDirectory(folder))
-				{
-					if(HScript.isHscriptFile(file) && !hscriptSongFilesPushed.contains(file))
-					{
-						try {
-							var hscript = new HScript(folder + file);
-							if(hscript != null) {
-								hscriptArray.push(hscript);
-								hscriptSongFilesPushed.push(file);
-							}
-						} catch (e:Dynamic) {
-							TraceManager.error('trace.playState.songHscriptFailed', 'Failed to load song hscript: {} - {}', [file, e]);
-						}
+				try {
+					var hscript = new HScript(entry.path);
+					if(hscript != null) {
+						hscriptArray.push(hscript);
+						hxLoaded++;
 					}
+				} catch (e:Dynamic) {
+					TraceManager.error('trace.playState.songHscriptFailed', 'Failed to load song hscript: {} - {}', [entry.name, e]);
 				}
 			}
 		}
+		backend.ScriptLog.write('plan', hxSongDir + ' -> ' + hxLoaded + ' hscript (' + hxSongPlan.length + ' files)');
 		#end
 
 		#if desktop
@@ -2387,62 +2358,33 @@ class PlayState extends MusicBeatState
 	function loadGlobalAndStageScripts():Void
 	{
 		#if (LUA_ALLOWED || HSCRIPT_ALLOWED)
-		var filesPushed:Array<String> = [];
-		var scriptFolders:Array<String> = [];
+		// 全局脚本：同名只跑赢家（当前模组优先），执行顺序 assets → mods/ → 全局 → 当前模组。
+		var plan:Array<{name:String, path:String}> = backend.ModAssets.scriptPlan('scripts/', [Paths.getPreloadPath('scripts/')]);
+		backend.ScriptLog.write('plan', 'scripts/ -> ' + plan.length + ' file(s)');
 
-		scriptFolders.push(Paths.getPreloadPath('scripts/'));
-		#end
-
-		#if MODS_ALLOWED
-		scriptFolders.push(Paths.mods('scripts/'));
-		if(Paths.currentModDirectory != null && Paths.currentModDirectory.length > 0)
-			scriptFolders.push(Paths.mods(Paths.currentModDirectory + '/scripts/'));
-
-		for(mod in Paths.getGlobalMods())
-			scriptFolders.push(Paths.mods(mod + '/scripts/'));
-		#end
-
-		for (folder in scriptFolders)
+		#if LUA_ALLOWED
+		for (entry in plan)
 		{
-			#if (LUA_ALLOWED || HSCRIPT_ALLOWED || sys)
-			if (!FileSystem.exists(folder))
-			{
-				backend.ScriptLog.write('folder', 'MISSING ' + folder + '  (global/stage scripts)');
-				continue;
-			}
-			var dirContents:Array<String> = FileSystem.readDirectory(folder);
-			backend.ScriptLog.write('folder', 'ok      ' + folder + '  (global/stage scripts, ' + dirContents.length + ' entries)');
-			#end
-
-			#if LUA_ALLOWED
-			for (file in dirContents)
-			{
-				if(file.endsWith('.lua') && !filesPushed.contains(file))
-				{
-					luaArray.push(new FunkinLua(folder + file));
-					filesPushed.push(file);
-				}
-			}
-			#end
-
-			#if HSCRIPT_ALLOWED
-			for (file in dirContents)
-			{
-				if(HScript.isHscriptFile(file) && !filesPushed.contains(file))
-				{
-					try {
-						var script = new HScript(folder + file);
-						if(script != null) {
-							hscriptArray.push(script);
-							filesPushed.push(file);
-						}
-					} catch (e:Dynamic) {
-						TraceManager.error('trace.playState.hscriptFailed', 'Failed to load hscript: {} - {}', [file, e]);
-					}
-				}
-			}
-			#end
+			if(entry.name.endsWith('.lua'))
+				luaArray.push(new FunkinLua(entry.path));
 		}
+		#end
+
+		#if HSCRIPT_ALLOWED
+		for (entry in plan)
+		{
+			if(HScript.isHscriptFile(entry.name))
+			{
+				try {
+					var script = new HScript(entry.path);
+					if(script != null) hscriptArray.push(script);
+				} catch (e:Dynamic) {
+					TraceManager.error('trace.playState.hscriptFailed', 'Failed to load hscript: {} - {}', [entry.name, e]);
+				}
+			}
+		}
+		#end
+		#end
 
 		// ---- STAGE-SPECIFIC SCRIPTS ----
 		#if LUA_ALLOWED
@@ -4041,6 +3983,9 @@ class PlayState extends MusicBeatState
 			{
 				source.currentTime = 0;
 				source.play();
+				// lime may have reset the channel transform when the source restarted;
+				// without this the volume/pan/pitch cache in FlxSound would skip the restore.
+				snd.invalidateTransform();
 				return;
 			}
 			catch (e:Dynamic) {}
@@ -4067,33 +4012,37 @@ class PlayState extends MusicBeatState
 		seekAudioToZero(vocalsPlayer);
 		seekAudioToZero(opponentVocals);
 
+		// Every one of these can legitimately be null: a song whose Inst.ogg is missing
+		// leaves playMusic() with a sound that never loaded (or leaves FlxG.sound.music
+		// alone), the *_vocals tracks are optional, and destroy() nulls them on a state
+		// switch. Writing .volume unguarded here is a Null Object Reference inside
+		// create() -- and create()'s catch{...; throw e;} hides the real frame.
+		var music:FlxSound = FlxG.sound.music;
+
+		if (music == null) backend.ScriptLog.write('state', 'resumeSongAudio: no instrument track (FlxG.sound.music is null)');
+		else music.volume = 0;
+		if (vocals != null) vocals.volume = 0;
+		if (vocalsPlayer != null) vocalsPlayer.volume = 0;
+		if (opponentVocals != null) opponentVocals.volume = 0;
+
 		// After everything is back at zero, restore the volume with an 80ms fade-in
 		// that masks any leftover noise or leak from the seek/restart.
-		FlxG.sound.music.volume = 0;
-		vocals.volume = 0;
-		vocalsPlayer.volume = 0;
-		opponentVocals.volume = 0;
+		var fadeIn:Float->Void = function(v:Float)
+		{
+			if (music != null) music.volume = v;
+			if (vocals != null) vocals.volume = v;
+			if (vocalsPlayer != null) vocalsPlayer.volume = v;
+			if (opponentVocals != null) opponentVocals.volume = v;
+		};
 
 		FlxTween.num(0, 1, 0.08, {
-			onComplete: function(t:FlxTween)
-			{
-				FlxG.sound.music.volume = 1;
-				vocals.volume = 1;
-				vocalsPlayer.volume = 1;
-				opponentVocals.volume = 1;
-			}
-		}, function(v:Float)
-		{
-			FlxG.sound.music.volume = v;
-			vocals.volume = v;
-			vocalsPlayer.volume = v;
-			opponentVocals.volume = v;
-		});
+			onComplete: function(t:FlxTween) fadeIn(1)
+		}, fadeIn);
 
 		// The channel already exists, so just re-apply the pitch
-		vocals.pitch = playbackRate;
-		vocalsPlayer.pitch = playbackRate;
-		opponentVocals.pitch = playbackRate;
+		if (vocals != null) vocals.pitch = playbackRate;
+		if (vocalsPlayer != null) vocalsPlayer.pitch = playbackRate;
+		if (opponentVocals != null) opponentVocals.pitch = playbackRate;
 	}
 
 	function startSong():Void
@@ -4114,10 +4063,14 @@ class PlayState extends MusicBeatState
 
 		SeiunMenuState.markMenuMusicStopped();
 		resumeSongAudio();
-		FlxG.sound.music.pitch = playbackRate;
-		// Remember which FlxSound owns this callback so destroy() can detach it.
-		_songMusic = FlxG.sound.music;
-		FlxG.sound.music.onComplete = onMusicComplete;
+		if (FlxG.sound.music != null)
+		{
+			FlxG.sound.music.pitch = playbackRate;
+			// Remember which FlxSound owns this callback so destroy() can detach it.
+			_songMusic = FlxG.sound.music;
+			FlxG.sound.music.onComplete = onMusicComplete;
+		}
+		else backend.ScriptLog.write('state', 'startSong: FlxG.sound.music is null (no instrument track) — starting silently');
 		songStartTicks = FlxG.game.ticks;
 
 		if(startOnTime > 0)
@@ -4137,14 +4090,14 @@ class PlayState extends MusicBeatState
 
 		if(paused) {
 			//trace('Oopsie doopsie! Paused sound');
-			FlxG.sound.music.pause();
-		vocals.pause();
-		vocalsPlayer.pause();
-		opponentVocals.pause();
+			if (FlxG.sound.music != null) FlxG.sound.music.pause();
+			if (vocals != null) vocals.pause();
+			if (vocalsPlayer != null) vocalsPlayer.pause();
+			if (opponentVocals != null) opponentVocals.pause();
 		}
 
 		// Song duration in a float, useful for the time left feature
-		songLength = FlxG.sound.music.length;
+		songLength = (FlxG.sound.music != null) ? FlxG.sound.music.length : 0;
 		FlxTween.tween(timeBar, {alpha: 1}, 0.5, {ease: FlxEase.circOut});
 		FlxTween.tween(timeTxt, {alpha: 1}, 0.5, {ease: FlxEase.circOut});
 

@@ -58,6 +58,20 @@ class ColorSwap {
 		return _neutral;
 	}
 
+	/**
+	 * 丢弃按颜色共享的实例（state / 模组边界调用，见 Paths.clearAtlasFramesCache）。
+	 *
+	 * 缓存是 static 的：不清的话上一首歌 / 上一个模组的轨道色组合会一直占着 GL program
+	 * （最多 MAX_SHARED_COLORS 个）。已经挂载到 Note 上的实例由 Note 自己持有，
+	 * 这里只是让后续查询重新建实例，渲染结果不变。
+	 */
+	public static function resetShared():Void
+	{
+		if (_colorShaders != null)
+			_colorShaders.clear();
+		_colorShaderCount = 0;
+	}
+
 	/** 取/建按颜色共享的着色器实例；缓存满时返回 null（调用方退回私有实例）。 */
 	static function sharedForColor(h:Float, s:Float, b:Float):ColorSwapShader
 	{

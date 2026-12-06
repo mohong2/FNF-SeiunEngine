@@ -642,39 +642,16 @@ class MusicBeatState extends FlxUIState
 			return true;
 		}
 
-		// Search order: the mod that asked for the shader first, then the shared
-		// mods/shaders folder, then global mods. A global mod used to be inserted at
-		// the front, so any global mod that happened to ship a file with the same
-		// name silently replaced the mod's own shader (rain.frag in Erect Mode
-		// shadowed the one a song was written against, and the leftover uniforms
-		// turned the screen into noise).
-		var foldersToCheck:Array<String> = [Paths.mods('shaders/')];
-		if (Paths.currentModDirectory != null && Paths.currentModDirectory.length > 0)
-			foldersToCheck.insert(0, Paths.mods(Paths.currentModDirectory + '/shaders/'));
-
-		for (mod in Paths.getGlobalMods())
-			foldersToCheck.push(Paths.mods(mod + '/shaders/'));
-
-		for (folder in foldersToCheck) {
-			if (FileSystem.exists(folder)) {
-				var frag:String = folder + name + '.frag';
-				var vert:String = folder + name + '.vert';
-				var found:Bool = false;
-				if (FileSystem.exists(frag)) {
-					frag = File.getContent(frag);
-					found = true;
-				} else frag = null;
-
-				if (FileSystem.exists(vert)) {
-					vert = File.getContent(vert);
-					found = true;
-				} else vert = null;
-
-				if (found) {
-					runtimeShaders.set(name, [frag, vert]);
-					return true;
-				}
-			}
+		// 唯一链（backend.ModAssets）：当前模组 → 全局模组 → mods/shaders/。
+		// 全局模组的同名文件以前会插到链首，顶掉歌曲模组的 shader。
+		var folder:String = backend.ModAssets.shaderLayer(name);
+		if (folder != null) {
+			var frag:String = folder + name + '.frag';
+			var vert:String = folder + name + '.vert';
+			if (FileSystem.exists(frag)) frag = File.getContent(frag); else frag = null;
+			if (FileSystem.exists(vert)) vert = File.getContent(vert); else vert = null;
+			runtimeShaders.set(name, [frag, vert]);
+			return true;
 		}
 		FlxG.log.warn('Missing shader $name .frag AND .vert files!');
 		return false;

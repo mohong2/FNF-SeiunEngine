@@ -55,6 +55,12 @@ class ChartLoadProbe
 			try botplay = Sys.getEnv('SEIUN_BOTPLAY') == '1' catch (e:Dynamic) {}
 
 			if (modFolder.length > 0) Paths.currentModDirectory = modFolder;
+			// 真实 Freeplay 路径会先 pushGlobalMods() 再进歌；探针默认不推，于是
+			// “全局模组的同名文件顶掉歌曲模组”这类问题在探针里复现不出来。
+			// 需要复现时设 SEIUN_CHART_PROBE_GLOBAL=1。
+			var pushGlobal:Bool = false;
+			try pushGlobal = Sys.getEnv('SEIUN_CHART_PROBE_GLOBAL') == '1' catch (e:Dynamic) {}
+			if (pushGlobal) Paths.pushGlobalMods();
 			ClientPrefs.data.chartCache = useCache;
 
 			tSwitch = haxe.Timer.stamp();

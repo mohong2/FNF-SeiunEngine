@@ -426,6 +426,8 @@ class Paths
 		if (_currentModDirectory == v) return v;
 		var oldMod = _currentModDirectory;
 		_currentModDirectory = v;
+		// 链变了：资源解析缓存必须作废，否则新模组还会命中旧模组的图/音。
+		backend.ModAssets.invalidate();
 		for (cb in onModDirectoryChanged) cb(oldMod, v);
 		return v;
 	}
@@ -530,45 +532,17 @@ class Paths
 	static public function video(key:String)
 	{
 		#if MODS_ALLOWED
-		// 1. Check active mod's folder
-		if (currentModDirectory != null && currentModDirectory.length > 0)
+		var hit:String = backend.ModAssets.resolve('videos/' + key + '.' + VIDEO_EXT);
+		if (hit != null)
 		{
-			var file:String = mods(currentModDirectory + '/videos/' + key + '.' + VIDEO_EXT);
-			if(FileSystem.exists(file)) {
-				#if windows
-				return file.split('\\').join('/');
-				#else
-				return file;
-				#end
-			}
-		}
-		// 2. Check global mods
-		for (mod in getGlobalMods())
-		{
-			var file:String = mods(mod + '/videos/' + key + '.' + VIDEO_EXT);
-			if(FileSystem.exists(file)) {
-				#if windows
-				return file.split('\\').join('/');
-				#else
-				return file;
-				#end
-			}
-		}
-		// 3. Check the root-level assets of every mod root
-		for (i in 0...backend.ModRoots.rootCount())
-		{
-			var file:String = backend.ModRoots.rootPath(i) + 'videos/' + key + '.' + VIDEO_EXT;
-			if(FileSystem.exists(file)) {
-				#if windows
-				return file.split('\\').join('/');
-				#else
-				return file;
-				#end
-			}
+			#if windows
+			return hit.split('\\').join('/');
+			#else
+			return hit;
+			#end
 		}
 		#end
 		return 'assets/videos/$key.$VIDEO_EXT';
-
 	}
 
 	static public function sound(key:String, ?library:String):Sound
@@ -752,37 +726,15 @@ class Paths
 	}
 	inline public static function directoriesWithFile(path:String, fileToFind:String, mods:Bool = true)
 	{
+		// 模组层由 backend.ModAssets 统一给出（当前模组 → 全局模组 → 各 root 根目录）。
 		var foldersToCheck:Array<String> = [];
-
 		#if MODS_ALLOWED
-		if(mods)
-		{
-			// 1. Active mod's folder (highest priority)
-			if(currentModDirectory != null && currentModDirectory.length > 0)
-			{
-				var folder:String = Paths.mods(currentModDirectory + '/' + fileToFind);
-				if(FileSystem.exists(folder) && !foldersToCheck.contains(folder)) foldersToCheck.push(folder);
-			}
-
-			// 2. Global mods
-			for(mod in getGlobalMods())
-			{
-				var folder:String = Paths.mods(mod + '/' + fileToFind);
-				if(FileSystem.exists(folder) && !foldersToCheck.contains(folder)) foldersToCheck.push(folder);
-			}
-
-			// 3. Root-level assets of every mod root (local mods/ first)
-			for (i in 0...backend.ModRoots.rootCount())
-			{
-				var folder:String = backend.ModRoots.rootPath(i) + fileToFind;
-				if(FileSystem.exists(folder) && !foldersToCheck.contains(folder)) foldersToCheck.push(folder);
-			}
-		}
+		if(mods) foldersToCheck = backend.ModAssets.dirs(fileToFind);
 		#end
 
-		// 4. Default path (lowest priority)
+		// 默认路径（最低优先级）
 		#if sys
-		if(FileSystem.exists(path + fileToFind))
+		if(FileSystem.exists(path + fileToFind) && !foldersToCheck.contains(path + fileToFind))
 		#end
 			foldersToCheck.push(path + fileToFind);
 
@@ -928,9 +880,23 @@ class Paths
 
 		// 最终兜底：返回占位图而不是 null。
 		// 设置界面的 Note 预览 / 角色 / 手柄键盘图等拿到 null graphic 后会空白甚至崩溃。
-		TraceManager.error('trace.paths.nullReturn', 'image not found: {} — using placeholder', [file]);
+		// 同一个 key 只报一次：占位图不会写回 currentTrackedAssets，重复请求会重新走
+		// 整条解析链，逐帧取缺失图的模组否则每帧打一条 error。
+		if (_missingLogged == null) _missingLogged = new Map<String, Bool>();
+		if (!_missingLogged.exists(file))
+		{
+			_missingLogged.set(file, true);
+			TraceManager.error('trace.paths.nullReturn', 'image not found: {} — using placeholder', [file]);
+		}
 		return getMissingPlaceholder();
 	}
+
+	/**
+	 * 已经报过"图片缺失"的 key。占位图不写回缓存，重复请求会重新走整条解析链，
+	 * 逐帧取图的模组（相机 shader 的 Blur.png 之类）会把日志刷成屏保。
+	 * 每个 key 每个 state 只报一次，在 clearAtlasFramesCache() 里清空。
+	 */
+	static var _missingLogged:Map<String, Bool> = null;
 
 	/** 缺失图片占位图（16x16 品红），保证 sprite 永远不会拿到 null graphic。 */
 	static var _missingPlaceholder:FlxGraphic = null;
@@ -1045,9 +1011,24 @@ class Paths
 	// every note (critical for charts with tens of thousands of notes).
 	public static var atlasFramesCache:Map<String, FlxAtlasFrames> = [];
 
+	/** 上次回收共享调色着色器时的模组目录（见 clearAtlasFramesCache）。 */
+	static var _shaderModFor:Null<String> = null;
+
 	// Clear atlas cache on mod/state change to avoid stale frames across mods.
 	public static function clearAtlasFramesCache():Void {
 		atlasFramesCache = [];
+		// 换 state 时重算一次解析链：脚本可能在运行期往 mods/ 里写了新文件，
+		// 也可能刚切换了模组。代价只是按需重建，不会常驻扫描。
+		backend.ModAssets.invalidate();
+		// 换 state/模组后缺失图可能补上了，允许再报一次。
+		_missingLogged = null;
+		// 共享调色着色器只在模组切换时回收：同一模组内跨歌曲复用是划算的，
+		// 中途清空会让复用池里的 Note 拿到新实例，把同轨道的批次重新拆开。
+		if (_shaderModFor != _currentModDirectory)
+		{
+			_shaderModFor = _currentModDirectory;
+			ColorSwap.resetShared();
+		}
 		// Cached alphabet frame indices are keyed by atlas; a different mod can ship a
 		// different alphabet.png, so the indices must not survive the switch.
 		Alphabet.clearAnimCache();
@@ -1228,24 +1209,9 @@ class Paths
 	static public function font(key:String)
 	{
 		#if MODS_ALLOWED
-		// 1. Check active mod
-		if (currentModDirectory != null && currentModDirectory.length > 0)
-		{
-			var file:String = mods(currentModDirectory + '/fonts/' + key);
-			if(FileSystem.exists(file)) return file;
-		}
-		// 2. Check global mods
-		for (mod in getGlobalMods())
-		{
-			var file:String = mods(mod + '/fonts/' + key);
-			if(FileSystem.exists(file)) return file;
-		}
-		// 3. Check the root-level assets of every mod root
-		for (i in 0...backend.ModRoots.rootCount())
-		{
-			var file:String = backend.ModRoots.rootPath(i) + 'fonts/' + key;
-			if(FileSystem.exists(file)) return file;
-		}
+		// 链：当前模组 → 全局模组 → 各 mod root 根目录（见 backend.ModAssets）。
+		var hit:String = backend.ModAssets.resolve('fonts/' + key);
+		if (hit != null) return hit;
 		#end
 
 		// FontRegistry only steps in when the file is missing from the working
@@ -1274,21 +1240,7 @@ class Paths
 	static public function fileExists(key:String, type:AssetType, ?ignoreMods:Bool = false, ?library:String)
 	{
 		#if MODS_ALLOWED
-		// 1. Check active mod's folder
-		if (Paths.currentModDirectory != null && Paths.currentModDirectory.length > 0)
-		{
-			if(FileSystem.exists(mods(currentModDirectory + '/' + key))) return true;
-		}
-		// 2. Check global mods
-		for (mod in getGlobalMods())
-		{
-			if(FileSystem.exists(mods(mod + '/' + key))) return true;
-		}
-		// 3. Check the root-level assets of every mod root
-		for (i in 0...backend.ModRoots.rootCount())
-		{
-			if(FileSystem.exists(backend.ModRoots.rootPath(i) + key)) return true;
-		}
+		if (backend.ModAssets.resolve(key) != null) return true;
 		#end
 
 		if(OpenFlAssets.exists(getPath(key, type))) {
@@ -1602,41 +1554,10 @@ class Paths
 	}*/
 
 	static public function modFolders(key:String) {
-		// 1. Check active mod's folder (highest priority)
-		if(currentModDirectory != null && currentModDirectory.length > 0) {
-			var fileToCheck:String = mods(currentModDirectory + '/' + key);
-			if(FileSystem.exists(fileToCheck)) {
-				return fileToCheck;
-			}
-		}
-
-		// 2. Check global mods (runsGlobally) — they should always be available
-		for (mod in getGlobalMods()) {
-			var fileToCheck:String = mods(mod + '/' + key);
-			if(FileSystem.exists(fileToCheck)) {
-				return fileToCheck;
-			}
-		}
-
-		// 3. Root-level assets of every mod root (local mods/ first, then the player's
-		//    extra folders). A root can be a "root mod" that keeps images/, data/, songs/
-		//    directly inside it instead of inside a mod folder.
-		//    When the active mod lives in an extra root, that root is searched first, so a
-		//    mod never borrows another install's root-level file that happens to share a name.
-		var rootCount:Int = backend.ModRoots.rootCount();
-		var preferred:Int = -1;
-		if (currentModDirectory != null && currentModDirectory.length > 0)
-			preferred = backend.ModRoots.rootForFolder(currentModDirectory);
-		for (k in 0...rootCount)
-		{
-			var i:Int = (preferred > 0) ? (k == 0 ? preferred : (k <= preferred ? k - 1 : k)) : k;
-			var fileToCheck:String = backend.ModRoots.rootPath(i) + key;
-			if(FileSystem.exists(fileToCheck)) {
-				return fileToCheck;
-			}
-		}
-
-		// 4. Fall back to the local mods/ path (lowest priority)
+		// 唯一链：当前模组 → 全局模组 → 每个 mod root 根目录（见 backend.ModAssets）。
+		// 找不到时保留原来的兜底返回值，调用方照旧用 FileSystem.exists 判断。
+		var hit:String = backend.ModAssets.resolve(key);
+		if (hit != null) return hit;
 		return backend.ModRoots.rootPath(0) + key;
 	}
 
@@ -1647,7 +1568,10 @@ class Paths
 	{
 		if (mod == null || mod.length == 0) return;
 		if (globalMods == null) globalMods = [];
-		if (!globalMods.contains(mod)) globalMods.push(mod);
+		if (!globalMods.contains(mod)) {
+			globalMods.push(mod);
+			backend.ModAssets.invalidate();
+		}
 	}
 
 	static public function getGlobalMods()
@@ -1655,6 +1579,7 @@ class Paths
 
 	static public function clearGlobalMods() {
 		globalMods = [];
+		backend.ModAssets.invalidate();
 	}
 
 	static public function pushGlobalMods() // prob a better way to do this but idc
@@ -1687,6 +1612,7 @@ class Paths
 				}
 			}
 		}
+		backend.ModAssets.invalidate();
 		return globalMods;
 	}
 
