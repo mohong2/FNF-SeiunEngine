@@ -9570,43 +9570,7 @@ if (CompatEngine.isModern() && hasActiveScripts()) {
 			daNote.y = strumY + sinDir * daNote.distance;
 
 			if (daNote.isSustainNote && strumScroll)
-			{
-				var maniaScale:Float = Note.getManiaScale(daNote.mania);
-
-				if (PlayState.isPixelStage)
-				{
-					// Pixel stage: keeps the 0.6.3 fix, untouched here to avoid a pixel regression.
-					var fakeCrochet:Float = (60 / PlayState.SONG.bpm) * 1000;
-					var isEnd:Bool = (daNote.animation.curAnim != null
-						&& (daNote.animation.curAnim.name.endsWith('end') || daNote.animation.curAnim.name.endsWith('holdend')));
-					if (isEnd)
-					{
-						daNote.y += (10.5 * (fakeCrochet / 400) * 1.5 * songSpeed + (46 * (songSpeed - 1))) * maniaScale;
-						daNote.y -= (46 * (1 - (fakeCrochet / 600)) * songSpeed) * maniaScale;
-						daNote.y += (8 + (6 - daNote.originalHeightForCalcs) * PlayState.daPixelZoom) * maniaScale;
-					}
-					daNote.y += ((Note.swagWidth / 2) - (60.5 * (songSpeed - 1))) * maniaScale;
-					daNote.y += (27.5 * ((PlayState.SONG.bpm / 100) - 1) * (songSpeed - 1)) * maniaScale;
-				}
-				else
-				{
-					// hxcpp, again.
-					var stepCrochet:Float = (daNote.genStepCrochet > 0) ? daNote.genStepCrochet : Conductor.stepCrochet;
-					var anchor:Float = (Note.swagWidth / 2) * maniaScale
-						+ 0.45 * stepCrochet * daNote.multSpeed * maniaScale
-						- daNote.height;
-					// 裁剪帧 (trimmed atlas) 补偿 —— 符号很关键。
-					// 目标是 0.7.3 对未裁剪帧做的事: 把"可见内容的下沿"钉在
-					//   strumY + distance + swagWidth/2   (y -= frameHeight*scale.y - swagWidth/2)
-					// 对裁剪帧，内容在帧框里的上沿是 frameHeight - frame.offset.y - 可见高，
-					// 所以需要的整体位移 = swagWidth/2 + step - (frameHeight - frame.offset.y)*scale.y，
-					// 也就是 anchor 必须 **加** frame.offset.y*scale.y。
-					// 写成减号时: 尾帽 (frame.offset.y 为负) 会被往下拽 2*|offset.y|*scale.y 卡进长条里，
-					// 同时普通长条段因为少了一段可见高而够不到 TAP —— 且随 scale.y(∝ BPM/速度) 线性放大。
-					var contentOffsetY:Float = (daNote.frame != null) ? daNote.frame.offset.y * daNote.scale.y : 0.0;
-					daNote.y += anchor + contentOffsetY;
-				}
-			}
+				daNote.y += daNote.sustainDownscrollOffset(songSpeed, SONG.bpm);
 		}
 
 		var center:Float = strumY + (Note.swagWidth / 2) * Note.getManiaScale(daNote.mania);

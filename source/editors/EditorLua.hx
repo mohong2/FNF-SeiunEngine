@@ -119,7 +119,7 @@ class EditorLua {
 			if(groupObj == null) return null;
 			if(Std.isOfType(groupObj, FlxTypedGroup)) {
 				if(groupObj.members == null || index < 0 || index >= groupObj.members.length) return null;
-				return Reflect.getProperty(Reflect.getProperty(EditorPlayState.instance, obj).members[index], variable);
+				return getGroupProperty(groupObj.members[index], Std.string(variable));
 			}
 
 			var leArray:Dynamic = Reflect.getProperty(EditorPlayState.instance, obj)[index];
@@ -127,7 +127,7 @@ class EditorLua {
 				if(Type.typeof(variable) == ValueType.TInt) {
 					return leArray[variable];
 				}
-				return Reflect.getProperty(leArray, variable);
+				return getGroupProperty(leArray, Std.string(variable));
 			}
 			return null;
 		});
@@ -136,7 +136,7 @@ class EditorLua {
 			if(groupObjS == null) return null;
 			if(Std.isOfType(groupObjS, FlxTypedGroup)) {
 				if(groupObjS.members == null || index < 0 || index >= groupObjS.members.length) return null;
-				return Reflect.setProperty(Reflect.getProperty(EditorPlayState.instance, obj).members[index], variable, value);
+				return setGroupProperty(groupObjS.members[index], Std.string(variable), value);
 			}
 
 			var leArray:Dynamic = Reflect.getProperty(EditorPlayState.instance, obj)[index];
@@ -144,8 +144,9 @@ class EditorLua {
 				if(Type.typeof(variable) == ValueType.TInt) {
 					return leArray[variable] = value;
 				}
-				return Reflect.setProperty(leArray, variable, value);
+				return setGroupProperty(leArray, Std.string(variable), value);
 			}
+			return null;
 		});
 		// 1.0.4: removeFromGroup(group, ?index = -1, ?tag = null, ?destroy = true)
 		// 第三参为 Bool 时按 0.6.3 旧签名 removeFromGroup(group, index, dontDestroy) 处理。
@@ -242,6 +243,24 @@ class EditorLua {
 
 		call('onCreate', []);
 		#end
+	}
+
+	static function getGroupProperty(target:Dynamic, path:String):Dynamic {
+		for (part in path.split('.')) {
+			if (target == null) return null;
+			target = Reflect.getProperty(target, part);
+		}
+		return target;
+	}
+
+	static function setGroupProperty(target:Dynamic, path:String, value:Dynamic):Dynamic {
+		var parts:Array<String> = path.split('.');
+		for (i in 0...parts.length - 1) {
+			if (target == null) return null;
+			target = Reflect.getProperty(target, parts[i]);
+		}
+		if (target != null) Reflect.setProperty(target, parts[parts.length - 1], value);
+		return value;
 	}
 	
 	public function call(event:String, args:Array<Dynamic>):Dynamic {

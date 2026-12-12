@@ -5683,13 +5683,23 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 		// Note type drop down
 		if(noteTypeDropDown != null)
 		{
-			var exts:Array<String> = ['.txt'];
-			#if LUA_ALLOWED exts.push('.lua'); #end
-			#if HSCRIPT_ALLOWED exts.push('.hx'); #end
-			noteTypes = loadFileList('custom_notetypes/', null, exts);
-			for (id => noteType in noteTypeList)
-				if(!noteTypes.contains(noteType))
-					noteTypes.insert(id, noteType);
+			NoteTypeRegistry.refresh();
+			noteTypes = noteTypeList.copy();
+			for (noteType in NoteTypeRegistry.customTypes())
+				if (!noteTypes.contains(noteType)) noteTypes.push(noteType);
+			if (PlayState.SONG != null && PlayState.SONG.notes != null)
+			{
+				for (section in PlayState.SONG.notes)
+				{
+					if (section == null || section.sectionNotes == null) continue;
+					for (note in section.sectionNotes)
+					{
+						if (note.length < 4 || !Std.isOfType(note[3], String)) continue;
+						var name:String = note[3];
+						if (name.length > 0 && !noteTypes.contains(name)) noteTypes.push(name);
+					}
+				}
+			}
 
 			if(Song.chartPath != null && Song.chartPath.length > 0)
 			{

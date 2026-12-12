@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 512 512">
+  <title>SeiunEngine</title>
+  <defs>
+    <linearGradient id="ice" x2=".8" y2="1">
+      <stop stop-color="#44fff1"/><stop offset=".52" stop-color="#00bdfb"/><stop offset="1" stop-color="#2441ed"/>
+    </linearGradient>
+    <linearGradient id="fold" x2="1" y2=".4">
+      <stop stop-color="#0582e8"/><stop offset="1" stop-color="#35f9ea"/>
+    </linearGradient>
+    <linearGradient id="deep" x2="1" y2=".5">
+      <stop stop-color="#00d6ff"/><stop offset="1" stop-color="#2129c8"/>
+    </linearGradient>
+  </defs>
+  <g fill="url(#ice)">
+    <polygon points="44,134 256,12 404,97 363,97 256,36 64,146 64,316 144,280 166,290 44,350"/>
+    <polygon points="468,378 256,500 108,415 149,415 256,476 448,366 448,237 468,203"/>
+    <polygon points="86,158 256,60 348,113 284,150 256,134 184,176 426,277 426,354 256,452 86,354 150,317 256,378 328,336 86,235"/>
+    <polygon points="378,118 396,166 444,184 396,202 378,250 360,202 312,184 360,166"/>
+    <polygon points="86,254 120,268 86,288"/>
+  </g>
+  <polygon fill="#009ae6" points="44,134 64,146 64,316 44,350"/>
+  <polygon fill="#1365e8" points="448,366 468,378 256,500 256,476"/>
+  <polygon fill="url(#fold)" points="86,158 256,60 348,113 284,150 256,134 184,176"/>
+  <polygon fill="#0964cd" points="86,158 256,60 184,176"/>
+  <polygon fill="url(#deep)" points="426,354 256,452 86,354 150,317 256,378 328,336"/>
+  <polygon fill="#193ac3" points="426,354 256,452 328,336"/>
+  <polygon fill="#88fff9" opacity=".68" points="86,158 184,176 426,277"/>
+  <polygon fill="#1540ce" opacity=".62" points="426,354 328,336 86,235"/>
+</svg>

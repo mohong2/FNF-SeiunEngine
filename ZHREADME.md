@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="art/iconOG.png" width="280" alt="SeiunEngine 标志" />
+  <img src="art/seiun/iconOG-PC.png" width="280" alt="SeiunEngine 标志" />
   <h1>Friday Night Funkin' - SeiunEngine（星云引擎）</h1>
   <p>基于 <b>Psych Engine 0.6.3</b> 的 Friday Night Funkin' 引擎，<br/>最初为 <i>Mandela Funkin Night</i> 模组而构建 —— 专注于性能、模组系统与联机功能。</p>
 

@@ -15,6 +15,7 @@ import openfl.display.BlendMode;
 import shaders.RGBPalette;
 import shaders.RGBPalette.RGBShaderReference;
 import mohong.ObjectPool;
+import backend.CompatEngine;
 #if sys
 import sys.FileSystem;
 #end
@@ -205,6 +206,9 @@ final defaultNoteTypes:Array<String> = [
 class NoteTypeRegistry
 {
 	static var customTypesCache:Array<String> = null;
+	#if MODS_ALLOWED
+	static var cachedModEpoch:Int = -1;
+	#end
 
 	/** 编辑器重新扫描后调用，强制下次读取重建缓存。 */
 	public static function refresh():Void
@@ -219,6 +223,12 @@ class NoteTypeRegistry
 	 */
 	public static function customTypes():Array<String>
 	{
+		#if MODS_ALLOWED
+		if (cachedModEpoch != backend.ModAssets.epoch()) {
+			customTypesCache = null;
+			cachedModEpoch = backend.ModAssets.epoch();
+		}
+		#end
 		if (customTypesCache != null) return customTypesCache;
 		var found:Array<String> = [];
 		var seen:Map<String, Bool> = new Map<String, Bool>();
@@ -237,6 +247,8 @@ class NoteTypeRegistry
 			dirs.push(Paths.mods(Paths.currentModDirectory + '/custom_notetypes/'));
 		for (mod in Paths.getGlobalMods())
 			dirs.push(Paths.mods(mod + '/custom_notetypes/'));
+		for (dir in backend.ModAssets.dirs('custom_notetypes/'))
+			if (!dirs.contains(dir)) dirs.push(dir);
 		#end
 		// 与运行时 custom_notetypes/<类型> 脚本加载同样的兜底：预载资源目录。
 		dirs.push(Paths.getPreloadPath('custom_notetypes/'));
@@ -246,7 +258,7 @@ class NoteTypeRegistry
 			// 不排序：保持 readDirectory 原序，与旧版编辑器发号时的顺序一致（Windows/NTFS 为字母序）。
 			for (file in FileSystem.readDirectory(dir))
 			{
-				if (file.startsWith('readme.')) continue;
+				if (file.toLowerCase().startsWith('readme.') || FileSystem.isDirectory(haxe.io.Path.join([dir, file]))) continue;
 				var lower:String = file.toLowerCase();
 				var isTypeFile:Bool = false;
 				for (ext in exts)
@@ -259,9 +271,27 @@ class NoteTypeRegistry
 				}
 				if (!isTypeFile) continue;
 				var name:String = file.substr(0, file.lastIndexOf('.'));
-				if (name.length < 1 || seen.exists(name)) continue;
+				if (name.length < 1 || seen.exists(name) || defaultNoteTypes.contains(name)) continue;
 				seen.set(name, true);
 				found.push(name);
+			}
+		}
+		#else
+		var prefix:String = Paths.getPreloadPath('custom_notetypes/');
+		for (asset in lime.utils.Assets.list())
+		{
+			if (!asset.startsWith(prefix)) continue;
+			var file:String = asset.substr(prefix.length);
+			if (file.indexOf('/') >= 0 || file.toLowerCase().startsWith('readme.')) continue;
+			for (ext in exts)
+			{
+				if (!file.toLowerCase().endsWith(ext)) continue;
+				var name:String = file.substr(0, file.length - ext.length);
+				if (name.length > 0 && !seen.exists(name) && !defaultNoteTypes.contains(name)) {
+					seen.set(name, true);
+					found.push(name);
+				}
+				break;
 			}
 		}
 		#end
@@ -706,6 +736,7 @@ class Note extends FlxSprite implements NoteSplashOwner {
         if(PlayState.isPixelStage) {
             scale.y *= 1.19;
             scale.y *= (6 / frameHeight);
+            scale.y *= PlayState.daPixelZoom;
         }
         updateHitbox();
     }
@@ -973,6 +1004,10 @@ class Note extends FlxSprite implements NoteSplashOwner {
             isSustainEnd = true;
             if(ClientPrefs.data.downScroll) flipY = true;
 
+            if (!PlayState.isPixelStage) {
+                animation.play(colArray[baseTex()] + 'Scroll');
+                updateHitbox();
+            }
             offsetX += width / 2;
             copyAngle = false;
             animation.play(colArray[baseTex()] + 'holdend');
@@ -981,7 +1016,8 @@ class Note extends FlxSprite implements NoteSplashOwner {
             if(PlayState.isPixelStage) offsetX += 30 * Note.getManiaScale(mania);
 
             if(prevNote.isSustainNote) {
-                isSustainEnd = false;
+                prevNote.isSustainEnd = false;
+                var previousWidth:Float = prevNote.width;
                 prevNote.animation.play(colArray[prevNote.baseTex()] + 'hold');
                 prevNote.scale.y *= Conductor.stepCrochet / 100 * 1.05;
                 // 皮肤自适应: 按"可见内容高度"归一化 (默认皮肤 44px, 行为不变)。
@@ -994,6 +1030,7 @@ class Note extends FlxSprite implements NoteSplashOwner {
                     prevNote.scale.y += (2.0 / prevNote.sustainContentHeight());
                 }
                 prevNote.updateHitbox();
+                prevNote.offsetX += (previousWidth - prevNote.width) / 2;
             }
             if(PlayState.isPixelStage) {
                 scale.y *= PlayState.daPixelZoom;
@@ -1606,6 +1643,10 @@ class Note extends FlxSprite implements NoteSplashOwner {
             multAlpha = 0.6;
             if(!chartNoteData.hitsoundDisabled) hitsoundDisabled = true;
             if(ClientPrefs.data.downScroll) flipY = true;
+            if (!PlayState.isPixelStage) {
+                animation.play(colArray[b] + 'Scroll');
+                updateHitbox();
+            }
             offsetX += width / 2;
             copyAngle = false;
 
@@ -1674,6 +1715,25 @@ class Note extends FlxSprite implements NoteSplashOwner {
                 //傻逼吧
 			}
 		}
+    }
+
+    public function sustainDownscrollOffset(songSpeed:Float, bpm:Float):Float {
+        var maniaScale:Float = Note.getManiaScale(mania);
+        if (CompatEngine.isModern()) {
+            var result:Float = (swagWidth / 2) * maniaScale - frameHeight * scale.y;
+            if (PlayState.isPixelStage) result -= PlayState.daPixelZoom * 9.5 * maniaScale;
+            return result;
+        }
+
+        var fakeCrochet:Float = (60 / bpm) * 1000;
+        var result:Float = ((swagWidth / 2) - 60.5 * (songSpeed - 1)
+            + 27.5 * ((bpm / 100) - 1) * (songSpeed - 1)) * maniaScale;
+        if (isSustainEnd) {
+            result += (10.5 * (fakeCrochet / 400) * 1.5 * songSpeed
+                + 46 * (songSpeed - 1) - 46 * (1 - fakeCrochet / 600) * songSpeed) * maniaScale;
+            result += (PlayState.isPixelStage ? 8 + (6 - originalHeightForCalcs) * PlayState.daPixelZoom : -19) * maniaScale;
+        }
+        return result;
     }
 
     public function clipToStrumNote(myStrum:StrumNote):Void {

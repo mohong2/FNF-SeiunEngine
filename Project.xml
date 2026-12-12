@@ -228,9 +228,21 @@
 
 	<!-- Icons -->
 
-	<icon path="art/icon16.png" size='16'/>
-	<icon path="art/icon32.png" size='32'/>
-	<icon path="art/icon64.png" size='64'/>
-	<icon path="art/iconOG.png" />
+	<assets path="art/icon16.png" rename="icon.png" if="linux" />
+	<section if="desktop">
+		<icon path="art/icon16.png" size="16" />
+		<icon path="art/seiun/icon32-PC.png" size="32" />
+		<icon path="art/seiun/icon64-PC.png" size="64" />
+		<icon path="art/seiun/iconOG-PC.png" />
+	</section>
+	<section if="android">
+		<icon path="art/seiun/iconOG.png" />
+	</section>
+	<section unless="desktop || android">
+		<icon path="art/icon16.png" size="16" />
+		<icon path="art/icon32.png" size="32" />
+		<icon path="art/icon64.png" size="64" />
+		<icon path="art/iconOG.png" />
+	</section>
 
 </project>

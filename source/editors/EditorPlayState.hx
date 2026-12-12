@@ -108,11 +108,22 @@ class EditorPlayState extends MusicBeatState
 		addAndroidControls();
 		if (androidControls != null) androidControls.visible = true;
 		generateSong(PlayState.SONG.song);
-		#if (LUA_ALLOWED && MODS_ALLOWED)
+		#if LUA_ALLOWED
 		for (notetype in noteTypeMap.keys()) {
+			#if MODS_ALLOWED
 			var luaToLoad:String = Paths.modFolders('custom_notetypes/' + notetype + '.lua');
+			if (!sys.FileSystem.exists(luaToLoad))
+				luaToLoad = Paths.getPreloadPath('custom_notetypes/' + notetype + '.lua');
+			#else
+			var luaToLoad:String = Paths.getPreloadPath('custom_notetypes/' + notetype + '.lua');
+			#end
+			#if sys
 			if(sys.FileSystem.exists(luaToLoad)) {
+			#else
+			if(openfl.utils.Assets.exists(luaToLoad)) {
+			#end
 				var lua:editors.EditorLua = new editors.EditorLua(luaToLoad);
+				lua.call('onCreatePost', []);
 				new FlxTimer().start(0.1, function (tmr:FlxTimer) {
 					lua.stop();
 					lua = null;
@@ -416,47 +427,7 @@ class EditorPlayState extends MusicBeatState
 					if (ClientPrefs.data.downScroll) {
 						daNote.y = (strumY + 0.45 * (Conductor.songPosition - daNote.strumTime) * PlayState.SONG.speed * Note.getManiaScale(daNote.mania));
 						if (daNote.isSustainNote) {
-							var maniaScale:Float = Note.getManiaScale(daNote.mania);
-							if (PlayState.isPixelStage)
-							{
-								// 像素阶段：保留 0.6.3 原修正，避免像素回归。
-								var fakeCrochet:Float = (60 / PlayState.SONG.bpm) * 1000;
-								var isEnd:Bool = (daNote.animation.curAnim != null
-									&& (daNote.animation.curAnim.name.endsWith('end') || daNote.animation.curAnim.name.endsWith('holdend')));
-								if (isEnd) {
-									daNote.y += (10.5 * (fakeCrochet / 400) * 1.5 * PlayState.SONG.speed + (46 * (PlayState.SONG.speed - 1))) * maniaScale;
-									daNote.y -= (46 * (1 - (fakeCrochet / 600)) * PlayState.SONG.speed) * maniaScale;
-									daNote.y += (8 + (6 - daNote.originalHeightForCalcs) * PlayState.daPixelZoom) * maniaScale;
-								}
-								daNote.y += ((Note.swagWidth / 2) - (60.5 * (PlayState.SONG.speed - 1))) * maniaScale;
-								daNote.y += (27.5 * ((PlayState.SONG.bpm / 100) - 1) * (PlayState.SONG.speed - 1)) * maniaScale;
-							}
-							else
-							{
-								// 非像素：0.6.3 固定 56px 在高 BPM 下等效 4+ 个 step；
-								// 锚点随实际步距线性衰减：BPM 100 附近仍保留 56px，522 BPM 附近衰减为 0。
-								var stepCrochet:Float = (daNote.genStepCrochet > 0) ? daNote.genStepCrochet : Conductor.stepCrochet;
-								var isEnd:Bool = (daNote.isSustainEnd
-									|| (daNote.animation.curAnim != null
-										&& (daNote.animation.curAnim.name.endsWith('end') || daNote.animation.curAnim.name.endsWith('holdend'))));
-								var stepPx:Float = 0.45 * stepCrochet * PlayState.SONG.speed * daNote.multSpeed * maniaScale;
-								// 参考 Psych 1.0.4 / H-Slice 的下落定位，并用 noOverlap 作高 BPM 上限；
-								// BPM <= 100 保持原 56px。
-								var bodyH:Float = 44.0 * (stepCrochet / 100.0) * 1.05 * PlayState.SONG.speed * daNote.multSpeed * maniaScale + 2.0;
-								var noOverlapAnchor:Float = stepPx - bodyH;
-								var anchor:Float;
-								if (stepCrochet >= 150.0)
-									anchor = (Note.swagWidth / 2) * maniaScale;
-								else
-									anchor = Math.min((Note.swagWidth / 2) * maniaScale - bodyH, noOverlapAnchor);
-								if (isEnd)
-									anchor += stepPx - daNote.height;
-								// 自定义材质（trimmed atlas frame）内容偏移归一化。
-								// 同 PlayState: 必须是 + frame.offset.y*scale.y —— 内容在翻转帧里的上沿是
-								// frameHeight - frame.offset.y - 可见高，减号会把尾帽往下拽进长条里。
-								var contentOffsetY:Float = (daNote.frame != null) ? daNote.frame.offset.y * daNote.scale.y : 0.0;
-								daNote.y += anchor + contentOffsetY;
-							}
+							daNote.y += daNote.sustainDownscrollOffset(PlayState.SONG.speed, PlayState.SONG.bpm);
 							if(daNote.mustPress || !daNote.ignoreNote)
 							{
 								var drawnTop:Float = daNote.y - daNote.offset.y + daNote.origin.y * (1 - daNote.scale.y)

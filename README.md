@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="art/iconOG.png" width="280" alt="SeiunEngine logo" />
+  <img src="art/seiun/iconOG-PC.png" width="280" alt="SeiunEngine logo" />
   <h1>Friday Night Funkin' - SeiunEngine</h1>
   <p>A Friday Night Funkin' engine forked from <b>Psych Engine 0.6.3</b>,<br/>originally built for the <i>Mandela Funkin Night</i> mod — focused on performance, modding and online multiplayer.</p>
 
