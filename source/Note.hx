@@ -1004,10 +1004,6 @@ class Note extends FlxSprite implements NoteSplashOwner {
             isSustainEnd = true;
             if(ClientPrefs.data.downScroll) flipY = true;
 
-            if (!PlayState.isPixelStage) {
-                animation.play(colArray[baseTex()] + 'Scroll');
-                updateHitbox();
-            }
             offsetX += width / 2;
             copyAngle = false;
             animation.play(colArray[baseTex()] + 'holdend');
@@ -1016,8 +1012,7 @@ class Note extends FlxSprite implements NoteSplashOwner {
             if(PlayState.isPixelStage) offsetX += 30 * Note.getManiaScale(mania);
 
             if(prevNote.isSustainNote) {
-                prevNote.isSustainEnd = false;
-                var previousWidth:Float = prevNote.width;
+                isSustainEnd = false;
                 prevNote.animation.play(colArray[prevNote.baseTex()] + 'hold');
                 prevNote.scale.y *= Conductor.stepCrochet / 100 * 1.05;
                 // 皮肤自适应: 按"可见内容高度"归一化 (默认皮肤 44px, 行为不变)。
@@ -1030,7 +1025,6 @@ class Note extends FlxSprite implements NoteSplashOwner {
                     prevNote.scale.y += (2.0 / prevNote.sustainContentHeight());
                 }
                 prevNote.updateHitbox();
-                prevNote.offsetX += (previousWidth - prevNote.width) / 2;
             }
             if(PlayState.isPixelStage) {
                 scale.y *= PlayState.daPixelZoom;
@@ -1643,10 +1637,6 @@ class Note extends FlxSprite implements NoteSplashOwner {
             multAlpha = 0.6;
             if(!chartNoteData.hitsoundDisabled) hitsoundDisabled = true;
             if(ClientPrefs.data.downScroll) flipY = true;
-            if (!PlayState.isPixelStage) {
-                animation.play(colArray[b] + 'Scroll');
-                updateHitbox();
-            }
             offsetX += width / 2;
             copyAngle = false;
 
@@ -1715,25 +1705,6 @@ class Note extends FlxSprite implements NoteSplashOwner {
                 //傻逼吧
 			}
 		}
-    }
-
-    public function sustainDownscrollOffset(songSpeed:Float, bpm:Float):Float {
-        var maniaScale:Float = Note.getManiaScale(mania);
-        if (CompatEngine.isModern()) {
-            var result:Float = (swagWidth / 2) * maniaScale - frameHeight * scale.y;
-            if (PlayState.isPixelStage) result -= PlayState.daPixelZoom * 9.5 * maniaScale;
-            return result;
-        }
-
-        var fakeCrochet:Float = (60 / bpm) * 1000;
-        var result:Float = ((swagWidth / 2) - 60.5 * (songSpeed - 1)
-            + 27.5 * ((bpm / 100) - 1) * (songSpeed - 1)) * maniaScale;
-        if (isSustainEnd) {
-            result += (10.5 * (fakeCrochet / 400) * 1.5 * songSpeed
-                + 46 * (songSpeed - 1) - 46 * (1 - fakeCrochet / 600) * songSpeed) * maniaScale;
-            result += (PlayState.isPixelStage ? 8 + (6 - originalHeightForCalcs) * PlayState.daPixelZoom : -19) * maniaScale;
-        }
-        return result;
     }
 
     public function clipToStrumNote(myStrum:StrumNote):Void {
