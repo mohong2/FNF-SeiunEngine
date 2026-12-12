@@ -80,5 +80,6 @@ class AudioDim
 		if (value < 0) value = 0;
 		if (value > 1) value = 1;
 		factor = value;
+		flixel.system.FlxSound.volumeMultiplier = value;
 	}
 }

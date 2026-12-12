@@ -3953,80 +3953,28 @@ class PlayState extends MusicBeatState
 	var songTime:Float = 0;
 	var songStartTicks:Int = -1;
 
-	/**
-	 * Muted song pre-buffering (keep-playing):
- * playback starts at volume 0 during loading and the AudioSource stays alive.
- * PCM decoding (mp3 especially), OpenAL buffer upload and vorbis stream init all happen up front,
- * so at countdown end only the volume is restored instead of creating a new channel,
- * eliminating the first-play stall (very noticeable on long modded oggs).
-	 */
+	/** Prepare song channels during loading, then pause through FlxSound. */
 	function prebufferSongAudio():Void
 	{
-		// Music track: reuse FlxG.sound.music and play it at volume 0
-		try { FlxG.sound.playMusic(Paths.inst(PlayState.SONG.song), 0, false); } catch (e:Dynamic) {}
-
-		var tracks:Array<FlxSound> = [vocals, vocalsPlayer, opponentVocals];
-		for (snd in tracks)
+		FlxG.sound.playMusic(Paths.inst(PlayState.SONG.song), 0, false);
+		for (snd in [FlxG.sound.music, vocals, vocalsPlayer, opponentVocals])
 		{
 			if (snd == null || !snd.exists) continue;
 			snd.volume = 0;
-			try { snd.play(); } catch (e:Dynamic) {}
-		}
-
-		// Pause every source at the lime layer right after pre-buffering:
-		// the AudioSource stays alive (no setup cost when the countdown restores it),
-		// and a paused source outputs nothing, so no audio can leak during the countdown.
-		pauseAudioSource(FlxG.sound.music);
-		pauseAudioSource(vocals);
-		pauseAudioSource(vocalsPlayer);
-		pauseAudioSource(opponentVocals);
-	}
-
-	/** Pauses a source at the lime layer (channel and buffer kept; a paused source is silent). */
-	function pauseAudioSource(snd:FlxSound):Void
-	{
-		if (snd == null || !snd.exists) return;
-
-		@:privateAccess
-		var source = FlxSound.getAudioSource(snd._channel);
-
-		if (source != null)
-		{
-			try
-			{
-				source.pause();
-			}
-			catch (e:Dynamic) {}
+			snd.pitch = playbackRate;
+			snd.play();
+			snd.pause();
+			snd.time = 0;
 		}
 	}
 
-	/**
-	 * Seeks a track back to zero and resumes it (reusing the existing AudioSource, no new channel).
- * Falls back to stop+play when no live channel is found.
-	 */
+	/** Start a prepared channel at zero through the shared player state. */
 	function seekAudioToZero(snd:FlxSound):Void
 	{
 		if (snd == null || !snd.exists) return;
-
-		@:privateAccess
-		var source = FlxSound.getAudioSource(snd._channel);
-
-		if (source != null)
-		{
-			try
-			{
-				source.currentTime = 0;
-				source.play();
-				// lime may have reset the channel transform when the source restarted;
-				// without this the volume/pan/pitch cache in FlxSound would skip the restore.
-				snd.invalidateTransform();
-				return;
-			}
-			catch (e:Dynamic) {}
-		}
-
-		try { snd.stop(); } catch (e:Dynamic) {}
-		try { snd.play(); } catch (e:Dynamic) {}
+		snd.time = 0;
+		snd.pitch = playbackRate;
+		snd.play();
 	}
 
 	/** Countdown finished: restore the volume from zero and start playback for real. */
@@ -5708,33 +5656,24 @@ class PlayState extends MusicBeatState
 
 	function resyncVocals():Void
 	{
-		if(finishTimer != null || startingSong || FlxG.sound.music == null) return;
-
-		vocals.pause();
-		vocalsPlayer.pause();
-		opponentVocals.pause();
-
-		FlxG.sound.music.play();
+		if (finishTimer != null || startingSong || FlxG.sound.music == null) return;
 		FlxG.sound.music.pitch = playbackRate;
+		FlxG.sound.music.play();
 		Conductor.songPosition = FlxG.sound.music.time;
-		if (Conductor.songPosition <= vocals.length)
+		for (track in [vocals, vocalsPlayer, opponentVocals])
 		{
-			vocals.time = Conductor.songPosition;
-			vocals.pitch = playbackRate;
+			if (track == null || !track.exists) continue;
+			track.pause();
+			// A shorter vocal track has finished. Keep its playhead at the end.
+			if (Conductor.songPosition >= track.length)
+			{
+				track.time = track.length;
+				continue;
+			}
+			track.time = Conductor.songPosition;
+			track.pitch = playbackRate;
+			track.play();
 		}
-		if (Conductor.songPosition <= vocalsPlayer.length)
-		{
-			vocalsPlayer.time = Conductor.songPosition;
-			vocalsPlayer.pitch = playbackRate;
-		}
-		if (Conductor.songPosition <= opponentVocals.length)
-		{
-			opponentVocals.time = Conductor.songPosition;
-			opponentVocals.pitch = playbackRate;
-		}
-		vocals.play();
-		vocalsPlayer.play();
-		opponentVocals.play();
 	}
 
 	public var paused:Bool = false;

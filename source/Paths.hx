@@ -119,7 +119,7 @@ class Paths
 	 */
 	public static inline function wantsStreaming(requested:Bool):Bool
 	{
-		#if seiun_streaming
+		#if (cpp && seiun_streaming)
 		return requested && ClientPrefs.data != null && ClientPrefs.data.streamingAudio;
 		#else
 		return false;
@@ -132,33 +132,45 @@ class Paths
 	 * native feeder thread while the song plays. Anything the probe rejects
 	 * (WAV, M4A, an unusual Ogg stream) falls back to the full decode.
 	 */
-	static function loadSoundFile(path:String, streaming:Bool = false):Sound
+	static function loadSoundFile(path:String, streaming:Bool = false, retainData:Bool = false, ?assetId:String):Sound
 	{
 		var started:Float = Timer.stamp();
-		var snd:Sound = null;
-
+		var buffer:lime.media.AudioBuffer = null;
 		#if cpp
-		if (wantsStreaming(streaming))
+		if (streaming)
 		{
-			try
+			try { buffer = lime.media.AudioBuffer.fromStreamFile(path); } catch (_:Dynamic) {}
+			// APK assets are readable through Lime even when CRT fopen cannot open them.
+			if (buffer == null && assetId != null && Assets.exists(assetId))
 			{
-				var buffer:lime.media.AudioBuffer = lime.media.AudioBuffer.fromStreamFile(path);
-				if (buffer != null)
-					snd = Sound.fromAudioBuffer(buffer);
-			}
-			catch (e:Dynamic)
-			{
-				snd = null;
+				try { buffer = lime.media.AudioBuffer.fromStreamBytes(Assets.getBytes(assetId)); } catch (_:Dynamic) {}
 			}
 		}
 		#end
+		if (buffer == null)
+		{
+			try { buffer = lime.media.AudioBuffer.fromFile(path); } catch (_:Dynamic) {}
+		}
+		#if cpp
+		if (buffer == null && haxe.io.Path.extension(path).toLowerCase() == 'mp3')
+		{
+			var wav = editors.content.DrMp3Tools.decodeFileToWav(path);
+			if (wav != null) buffer = lime.media.AudioBuffer.fromBytes(lime.utils.Bytes.ofData(wav.getData()));
+		}
+		#end
+		if (buffer == null && assetId != null && Assets.exists(assetId))
+		{
+			try { buffer = lime.media.AudioBuffer.fromBytes(Assets.getBytes(assetId)); } catch (_:Dynamic) {}
+		}
+		if (buffer == null) return null;
+		buffer.retainData = retainData;
+		GfxMemory.recordAudioLoad(path, (Timer.stamp() - started) * 1000);
+		return Sound.fromAudioBuffer(buffer);
+	}
 
-		if (snd == null)
-			snd = Sound.fromFile(path);
-
-		if (snd != null)
-			GfxMemory.recordAudioLoad(path, (Timer.stamp() - started) * 1000);
-		return snd;
+	static function soundCacheKey(file:String, streaming:Bool, retainData:Bool):String
+	{
+		return (streaming ? 'stream:' : retainData ? 'pcm:' : '') + file;
 	}
 
 	/**
@@ -637,7 +649,7 @@ class Paths
 			// else streams OGG/MP3 and keeps only a small feeder ring resident,
 			// unless the player turned the Audio > Streaming Audio option off.
 			var doStream:Bool = wantsStreaming(streaming) && (ext == 'ogg' || ext == 'mp3');
-			var cacheKey:String = doStream ? 'stream:' + file : file;
+			var cacheKey:String = soundCacheKey(file, doStream, !streaming);
 
 			if (currentTrackedSounds.exists(cacheKey))
 			{
@@ -645,39 +657,7 @@ class Paths
 				return currentTrackedSounds.get(cacheKey);
 			}
 
-			var snd:Sound = null;
-			if (ext == 'mp3')
-			{
-				// Prefer the native MP3 stream (dr_mp3 on the feeder thread).
-				if (doStream)
-				{
-					try { snd = loadSoundFile(file, true); } catch (e:Dynamic) { snd = null; }
-				}
-
-				// Older path kept as a fallback for MP3s the streaming probe
-				// rejects: decode to WAV via dr_mp3 and play from memory.
-				if (snd == null)
-				{
-					#if cpp
-					var mp3Started:Float = Timer.stamp();
-					try
-					{
-						var wav:haxe.io.Bytes = editors.content.DrMp3Tools.decodeFileToWav(file);
-						if (wav != null)
-						{
-							var buffer:lime.media.AudioBuffer = lime.media.AudioBuffer.fromBytes(lime.utils.Bytes.ofData(wav.getData()));
-							if (buffer != null) snd = Sound.fromAudioBuffer(buffer);
-							if (snd != null) GfxMemory.recordAudioLoad(file, (Timer.stamp() - mp3Started) * 1000);
-						}
-					}
-					catch (e:Dynamic) snd = null;
-					#end
-				}
-			}
-			else
-			{
-				try { snd = loadSoundFile(file, doStream); } catch (e:Dynamic) { snd = null; }
-			}
+			var snd:Sound = loadSoundFile(file, doStream, !streaming);
 
 			if (snd != null)
 			{
@@ -1460,39 +1440,41 @@ class Paths
 		ramInstBytes.remove('${formatToSongPath(song)}/Inst');
 	}
 
-	public static function returnSound(path:String, key:String, ?library:String, ?streaming:Bool = false) {
-		// Resolve the setting exactly once: the cache key and the load must agree, or a
-		// full-decode Sound could end up cached under (and reused through) a "stream:" key.
+	public static function returnSound(path:String, key:String, ?library:String, ?streaming:Bool = false):Sound
+	{
 		var doStream:Bool = wantsStreaming(streaming);
+		var retainData:Bool = path != 'sounds' && !streaming;
 		#if MODS_ALLOWED
-		var file:String = modsSounds(path, key);
-		var fileKey:String = doStream ? 'stream:' + file : file;
-		if(FileSystem.exists(file)) {
-			if(!currentTrackedSounds.exists(fileKey)) {
-				currentTrackedSounds.set(fileKey, loadSoundFile(file, doStream));
-			}
-			trackLocalAsset(fileKey);
-			return currentTrackedSounds.get(fileKey);
-		}
-		#end
-		// I hate this so god damn much
-		var gottenPath:String = getPath('$path/$key.$SOUND_EXT', SOUND, library);
-		gottenPath = gottenPath.substring(gottenPath.indexOf(':') + 1, gottenPath.length);
-		// trace(gottenPath);
-		var cacheKey:String = doStream ? 'stream:' + gottenPath : gottenPath;
-		if(!currentTrackedSounds.exists(cacheKey))
-		#if MODS_ALLOWED
-			currentTrackedSounds.set(cacheKey, loadSoundFile(gottenPath, doStream));
-		#else
+		var modFile:String = modsSounds(path, key);
+		if (FileSystem.exists(modFile))
 		{
-			var folder:String = '';
-			if(path == 'songs') folder = 'songs:';
-
-			currentTrackedSounds.set(cacheKey, OpenFlAssets.getSound(folder + getPath('$path/$key.$SOUND_EXT', SOUND, library)));
+			var cacheKey = soundCacheKey(modFile, doStream, retainData);
+			var sound = currentTrackedSounds.get(cacheKey);
+			if (sound == null)
+			{
+				sound = loadSoundFile(modFile, doStream, retainData);
+				if (sound != null) currentTrackedSounds.set(cacheKey, sound);
+			}
+			if (sound != null) trackLocalAsset(cacheKey);
+			return sound;
 		}
 		#end
-		trackLocalAsset(cacheKey);
-		return currentTrackedSounds.get(cacheKey);
+		var assetId:String = path == 'songs' && library == null ? getLibraryPath('$key.$SOUND_EXT', 'songs') : getPath('$path/$key.$SOUND_EXT', SOUND, library);
+		var file:String = assetId.substring(assetId.indexOf(':') + 1);
+		var cacheKey:String = soundCacheKey(file, doStream, retainData);
+		var sound:Sound = currentTrackedSounds.get(cacheKey);
+		if (sound == null)
+		{
+			#if sys
+			sound = loadSoundFile(file, doStream, retainData, assetId);
+			#else
+			if (OpenFlAssets.exists(assetId, SOUND) || OpenFlAssets.exists(assetId, MUSIC))
+				sound = OpenFlAssets.getSound(assetId);
+			#end
+			if (sound != null) currentTrackedSounds.set(cacheKey, sound);
+		}
+		if (sound != null) trackLocalAsset(cacheKey);
+		return sound;
 	}
 
 	#if MODS_ALLOWED
