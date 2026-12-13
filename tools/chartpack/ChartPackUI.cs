@@ -131,6 +131,14 @@ namespace SeiunChartPack
             try { return Convert.ToBoolean(d[key], CultureInfo.InvariantCulture); }
             catch { return def; }
         }
+
+        /** ZIP or 7z archive path (by extension; the packer itself sniffs the signature). */
+        public static bool IsArchivePath(string p)
+        {
+            if (string.IsNullOrEmpty(p)) return false;
+            return p.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)
+                || p.EndsWith(".7z", StringComparison.OrdinalIgnoreCase);
+        }
     }
 
     internal class CardPanel : Panel
@@ -589,6 +597,45 @@ namespace SeiunChartPack
         }
     }
 
+    internal static class SevenZipLocator
+    {
+        /** 7z.exe / 7za.exe next to the exe, on PATH, or in a standard 7-Zip install. */
+        public static string Find()
+        {
+            string[] names = new string[] { "7z.exe", "7za.exe", "7zr.exe" };
+            System.Collections.Generic.List<string> dirs = new System.Collections.Generic.List<string>();
+            dirs.Add(AppPaths.Dir);
+            dirs.Add(Environment.CurrentDirectory);
+
+            string pathEnv = Environment.GetEnvironmentVariable("PATH");
+            if (pathEnv != null)
+            {
+                foreach (string raw in pathEnv.Split(new char[] { ';' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    try { dirs.Add(raw.Trim().Trim('"')); } catch { }
+                }
+            }
+            try { dirs.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "7-Zip")); } catch { }
+            try { dirs.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "7-Zip")); } catch { }
+            dirs.Add(@"C:\7-Zip");
+
+            foreach (string dir in dirs)
+            {
+                if (string.IsNullOrEmpty(dir)) continue;
+                foreach (string name in names)
+                {
+                    try
+                    {
+                        string p = Path.Combine(dir, name);
+                        if (File.Exists(p)) return p;
+                    }
+                    catch { }
+                }
+            }
+            return null;
+        }
+    }
+
     internal static class Commands
     {
         public static string Quote(string s)
@@ -646,6 +693,9 @@ namespace SeiunChartPack
             psi.RedirectStandardError = true;
             psi.StandardOutputEncoding = Encoding.UTF8;
             psi.StandardErrorEncoding = Encoding.UTF8;
+
+            string sevenZip = SevenZipLocator.Find();
+            if (sevenZip != null) psi.EnvironmentVariables["CHARTPACK_7Z"] = sevenZip;
 
             proc = new Process();
             proc.StartInfo = psi;
@@ -1446,7 +1496,7 @@ namespace SeiunChartPack
             try
             {
                 if (Directory.Exists(p)) cmbType.SelectedIndex = 1;
-                else if (p.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) cmbType.SelectedIndex = 2;
+                else if (Ui.IsArchivePath(p)) cmbType.SelectedIndex = 2;
                 else cmbType.SelectedIndex = 0;
             }
             catch { }
@@ -1463,7 +1513,7 @@ namespace SeiunChartPack
                 }
                 if (mode == "zip")
                 {
-                    if (File.Exists(p) && p.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                    if (File.Exists(p) && Ui.IsArchivePath(p))
                         return Path.GetDirectoryName(p);
                     return null;
                 }
@@ -1653,7 +1703,7 @@ namespace SeiunChartPack
             try
             {
                 if (mode == "dir") return Directory.Exists(input);
-                if (mode == "zip") return File.Exists(input) && input.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
+                if (mode == "zip") return File.Exists(input) && Ui.IsArchivePath(input);
                 if (mode == "file") return File.Exists(input) && input.EndsWith(".json", StringComparison.OrdinalIgnoreCase);
             }
             catch { }
@@ -2135,7 +2185,7 @@ namespace SeiunChartPack
                 if (!File.Exists(input) && !Directory.Exists(input)) { write("BAD_INPUT " + input); File.WriteAllText(logPath, log.ToString()); return; }
                 string mode;
                 if (Directory.Exists(input)) mode = "dir";
-                else if (input.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) mode = "zip";
+                else if (Ui.IsArchivePath(input)) mode = "zip";
                 else mode = "file";
 
                 if (output.Length == 0)

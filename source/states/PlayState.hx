@@ -165,17 +165,10 @@ class PlayState extends MusicBeatState
 	var msTween:FlxTween;
 	var atkText:FlxText;
 
-	/**
-	 * 'singXXX' + animSuffix 的名字缓存, 按角色动画位 (keyCount + lane) 索引。
-	 * 对手与 botplay 的 sing 动画本来就被"每帧每轨一次"的门控住, 但每次命中仍会现拼
-	 * 'sing' + anim + suffix 三个字符串; 空白谱面每分钟几万次, 就是几万条短命字符串。
-	 * 只在 keyCount / 共享后缀变化时重建 (见 refreshLaneSingAnimCache)。
-	 */
+	/** Cached normal and alternate singing names, indexed by suffix and lane. */
 	var _laneSingAnim:Array<String> = [];
 	var _laneSingAnimKey:String = null;
 	var _laneSingAnimMania:Int = -1;
-	/** 本段谱面共享的 animSuffix ('-alt' 或 ''), 由 sectionHit 维护。 */
-	var _sharedAnimSuffix:String = '';
 	/**
 	 * 脚本优化页的 "复用脚本回调参数" 开关 (ClientPrefs.data.scriptArgReuse), 在 create() 里读一次。
 	 * 关闭时 _laneSingAnim 缓存与 backend.Scripts 的槽都退回原来的逐次分配。
@@ -9011,10 +9004,8 @@ class PlayState extends MusicBeatState
                     }
 
             var char:Character = playOpponent ? boyfriend : dad;
-            // 角色动画名走缓存 (见 _laneSingAnim): 以前每次命中都现拼 'sing'+anim+suffix。
-            // 该路径已被"每帧每轨一次"的门控, 所以这里省下的是门控之后那一次拼接, 语义不变。
-            // (Haxe 4.2.5 没有 ??, 所以用显式的 null 判断。)
-            var animToPlay:String = scriptAllocOpt ? getSingAnimCached(note, 0) : null;
+            // Section altAnim overrides apply only to opponent hits, as in Psych 0.6.3.
+            var animToPlay:String = scriptAllocOpt ? getSingAnimCached(note, altAnim) : null;
             if (animToPlay == null) animToPlay = getSingAnim(note) + altAnim;
             if(note.gfNote) {
                     char = gf;
@@ -9266,35 +9257,32 @@ if (CompatEngine.isModern() && hasActiveScripts()) {
 		return idx;
 	}
 
-	/**
-	 * 重建 "角色动画位 -> sing 动画名" 缓存。keyCount 或共享后缀变了才会重建, 否则是空操作。
-	 * 见 _laneSingAnim。
-	 */
+	/** Rebuilds the singing names when the key count changes. */
 	function refreshLaneSingAnimCache():Void
 	{
 		var lanes:Int = Note.ammo[mania];
 		if (lanes <= 0) lanes = 1;
-		// 每个角色 (bf / dad, 各自可能 gf) 都要一份: 索引 = keyCount + lane。
-		var key:String = mania + '|' + _sharedAnimSuffix + '|' + lanes;
-		if (_laneSingAnimKey == key && _laneSingAnim.length == lanes * 3) return;
+		var key:String = mania + '|' + lanes;
+		if (_laneSingAnimKey == key && _laneSingAnim.length == lanes * 2) return;
 		_laneSingAnimKey = key;
 		_laneSingAnimMania = mania;
 		var out:Array<String> = [];
-		for (c in 0...3)
+		for (suffix in ['', '-alt'])
 			for (i in 0...lanes)
-				out.push('sing' + EKData.getAnim(mania, i) + _sharedAnimSuffix);
+				out.push('sing' + EKData.getAnim(mania, i) + suffix);
 		_laneSingAnim = out;
 	}
 
-	/** 角色动画位的缓存名; 越界 (脚本写了非法 noteData) 时返回 null, 调用方回落到现场拼接。 */
-	inline function getSingAnimCached(note:Note, charIdx:Int):String
+	/** The caller resolves section overrides before looking up the animation. */
+	inline function getSingAnimCached(note:Note, suffix:String):String
 	{
-		if (note.customCharAnim != null && note.customCharAnim.length > 0) return note.customCharAnim;
+		// Custom names and suffixes use the same concatenation as the uncached path.
+		if (note.customCharAnim != null && note.customCharAnim.length > 0) return null;
+		if (suffix != '' && suffix != '-alt') return null;
 		var lane:Int = note.laneData();
-		if (_laneSingAnimMania != mania || lane < 0 || lane >= Note.ammo[mania]) return null;
-		if (charIdx < 0 || charIdx > 2) return null;
-		var idx:Int = charIdx * Note.ammo[mania] + lane;
-		if (idx < 0 || idx >= _laneSingAnim.length) return null;
+		if (_laneSingAnimMania != mania || note.mania != mania || lane < 0 || lane >= Note.ammo[mania]) return null;
+		var idx:Int = (suffix == '-alt' ? Note.ammo[mania] : 0) + lane;
+		if (idx >= _laneSingAnim.length) return null;
 		return _laneSingAnim[idx];
 	}
 	//AI太好用了，你知道吗
@@ -10543,7 +10531,7 @@ if (CompatEngine.isModern() && hasActiveScripts()) {
 					{
 						if(gf != null)
 						{
-							if (scriptAllocOpt) cachedSing = getSingAnimCached(note, 2);
+							if (scriptAllocOpt) cachedSing = getSingAnimCached(note, note.animSuffix);
 							var gfSing:String = cachedSing != null ? cachedSing : (animToPlay + note.animSuffix);
 							var gfCanPlay:Bool = true;
 							if(note.isSustainNote && CompatEngine.is104())
@@ -10560,7 +10548,7 @@ if (CompatEngine.isModern() && hasActiveScripts()) {
 					else
 						{
 							var playChar:Character = playOpponent ? dad : boyfriend;
-							if (scriptAllocOpt) cachedSing = getSingAnimCached(note, playOpponent ? 0 : 1);
+							if (scriptAllocOpt) cachedSing = getSingAnimCached(note, note.animSuffix);
 							var playSing:String = cachedSing != null ? cachedSing : (animToPlay + note.animSuffix);
 							var playCanPlay:Bool = true;
 							if(note.isSustainNote && CompatEngine.is104())
@@ -11009,20 +10997,6 @@ if (CompatEngine.isModern() && hasActiveScripts()) {
 			setOnScripts('gfSection', SONG.notes[curSection].gfSection);
 		}
 
-		// 角色 sing 动画名的共享后缀在本节内不变; 与对手路径的 'altAnim' 规则保持一致。
-		// 缓存只在后缀/键数变化时重建 (见 refreshLaneSingAnimCache)。
-		if (scriptAllocOpt)
-		{
-			var secSuffix:String = '';
-			if (SONG.notes[curSection] != null && SONG.notes[curSection].altAnim && !SONG.notes[curSection].gfSection)
-				secSuffix = '-alt';
-			if (_sharedAnimSuffix != secSuffix)
-			{
-				_sharedAnimSuffix = secSuffix;
-				_laneSingAnimKey = null; // force a rebuild
-			}
-			refreshLaneSingAnimCache();
-		}
 
 		setOnScripts('curSection', curSection);
 		callOnScripts('onSectionHit', Scripts.EMPTY);

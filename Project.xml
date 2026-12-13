@@ -86,6 +86,7 @@
 	<section if="hxcpp_safe">
 		<haxedef name="HXCPP_CHECK_POINTER" />
 		<haxedef name="HXCPP_STACK_TRACE" />
+		<haxedef name="HXCPP_STACK_LINE" />
 	</section>
 	<haxedef name="HXCPP_GC_CHECK_POINTER" if="hxcpp_gc_check" />
 

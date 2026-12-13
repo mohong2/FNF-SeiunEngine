@@ -22,19 +22,24 @@
 //   node chartpack.mjs unpack  <chart.chartpack> <chart.json>
 //   node chartpack.mjs info    <chart.chartpack>
 //   node chartpack.mjs pack-dir <dir> [--replace] [--force] [--jobs=N]
-//   node chartpack.mjs pack-zip <archive.zip> [--out-dir=DIR] [--match=TEXT] [--force] [--jobs=N]
+//   node chartpack.mjs pack-zip <archive.zip|archive.7z> [--out-dir=DIR] [--match=TEXT] [--force] [--jobs=N]
+//   node chartpack.mjs pack-7z  <archive.7z> [--out-dir=DIR] ...
 //   node chartpack.mjs verify  <chart.chartpack> <chart.json>
-//   node chartpack.mjs verify-zip <chart.chartpack> <archive.zip> <entry-name>
+//   node chartpack.mjs verify-zip <chart.chartpack> <archive.zip|archive.7z> <entry-name>
+//   node chartpack.mjs verify-7z  <chart.chartpack> <archive.7z> <entry-name>
 //
-// No dependencies beyond Node's fs/zlib/crypto.
+// ZIP is decoded in-process.  7z is decoded by the 7-Zip executable (7z.exe / 7za.exe),
+// streamed to stdout, so a multi-GB archive is never unpacked to disk.  No npm dependencies.
 
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
+import { Readable } from 'node:stream';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
-import { pathToFileURL } from 'node:url';
+import { pathToFileURL, fileURLToPath } from 'node:url';
 
 const MAGIC = Buffer.from('SEIUNPK1', 'ascii');
 const VERSION = 1;
@@ -46,6 +51,10 @@ const WS = new Uint8Array(256);
 for (const c of [32, 9, 10, 13]) WS[c] = 1;
 
 const TICK_TOLERANCE = 1e-6; // milliseconds
+// Charts from the wild often land on 1/2 or 1/16 of the BPM tick (bewilderment uses 1/16).
+// A finer grid is transparent to the engine (it only multiplies tick * base), so 16
+// subdivisions let those charts stay in tick mode instead of falling back to float64.
+const TICK_SUBDIV = 16;
 const MAX_REPEAT = 0x7fffffff; // engine decodes repeats into a signed 32-bit Int
 
 // ---------------------------------------------------------------------------
@@ -245,6 +254,7 @@ class ChartScanner {
     this.opts = opts;
     this.timeModeOpt = opts.timeMode || 'auto';
     this.collect = !!opts.collect; // verification mode: build Maps instead of bytes
+    this.digest = !!opts.digest;   // verification mode for huge charts: per-section fingerprints
     this.collected = [];
 
     this.state = 'out'; // out | in
@@ -266,10 +276,11 @@ class ChartScanner {
     this.noteCount = 0;
     this.groupCount = 0;
     this.sectionCount = 0;
+    this.fixedCommas = 0; // missing ',' between note arrays: tolerated like the engine parser
     this.mode = 'unknown'; // tick | float
     this.bpm = null;
     this.base = null;
-    this.headParsed = false;
+    this.baseOverride = opts.base != null && Number(opts.base) > 0 ? Number(opts.base) : null;
 
     this.table = new GroupTable();
     this.orderSorted = true;
@@ -352,13 +363,8 @@ class ChartScanner {
   }
 
   _beginSection() {
-    if (!this.headParsed) this._parseHead();
-    if (this.mode === 'unknown') {
-      if (this.base != null && this.timeModeOpt !== 'float') this.mode = 'tick';
-      else this.mode = 'float';
-    }
-    if (this.mode === 'tick' && this.base == null) throw new TimeGridMismatch('tick mode without bpm');
-    this.table.floatMode = (this.mode === 'float');
+    // The time mode is chosen when the first note is parsed, not at the first section: a
+    // chart may open with hundreds of empty sections and only then state its real bpm.
     this.table.reset();
     this.orderSorted = true;
     this.hasLastNew = false;
@@ -366,21 +372,34 @@ class ChartScanner {
     this.state = 'in';
   }
 
+  /** Pick the most recent bpm seen before the first note (up to 1 MiB of skeleton). */
   _parseHead() {
-    this.headParsed = true;
-    const n = Math.min(this.skel.len, 65536);
+    const n = Math.min(this.skel.len, 1 << 20);
     const txt = this.skel.buf.toString('latin1', 0, n);
-    const m = /"bpm"\s*:\s*("?)(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\1/.exec(txt);
-    if (m) {
-      const bpm = Number(m[2]);
+    const re = /"bpm"\s*:\s*("?)(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\1/g;
+    let m;
+    let last = null;
+    while ((m = re.exec(txt)) !== null) last = m;
+    if (last) {
+      const bpm = Number(last[2]);
       if (Number.isFinite(bpm) && bpm > 0) {
         this.bpm = bpm;
-        this.base = 60000 / bpm / 3072;
+        this.base = 60000 / bpm / 3072 / TICK_SUBDIV;
       }
     }
+    if (this.baseOverride != null) this.base = this.baseOverride;
     if (this.timeModeOpt === 'tick' && this.base == null) {
       throw new TimeGridMismatch('chart has no usable bpm for tick time mode');
     }
+  }
+
+  _ensureMode() {
+    if (this.mode !== 'unknown') return;
+    this._parseHead();
+    if (this.base != null && this.timeModeOpt !== 'float') this.mode = 'tick';
+    else this.mode = 'float';
+    if (this.mode === 'tick' && this.base == null) throw new TimeGridMismatch('tick mode without bpm');
+    this.table.floatMode = (this.mode === 'float');
   }
 
   _scanArray(buf, pos, len) {
@@ -391,6 +410,7 @@ class ChartScanner {
         const c = buf[pos];
         if (c === 44) { pos++; this.pendingSep = false; continue; }
         if (c === 93) { this._endSection(); return pos + 1; }
+        if (c === 91) { this.pendingSep = false; this.fixedCommas++; continue; }
         throw new Error('bad array separator at byte ' + pos);
       }
       if (buf[pos] === 93) { this._endSection(); return pos + 1; }
@@ -417,6 +437,9 @@ class ChartScanner {
       const c = buf[pos];
       if (c === 44) { pos++; continue; }
       if (c === 93) { this._endSection(); return pos + 1; }
+      // Some hand-edited charts omit the comma between two note arrays ("][").  The engine's
+      // parser accepts that, so accept it too and write the repaired JSON back on unpack.
+      if (c === 91) { this.fixedCommas++; continue; }
       throw new Error('expected , or ] after note at byte ' + pos);
     }
   }
@@ -461,6 +484,7 @@ class ChartScanner {
   }
 
   _parseNote(buf, start, len) {
+    this._ensureMode();
     let p = start + 1;
     while (p < len && WS[buf[p]]) p++;
     if (p >= len) return -1;
@@ -595,14 +619,32 @@ class ChartScanner {
     const t = this.table;
     const n = t.size;
     if (this.collect) {
-      const m = new Map();
-      for (let i = 0; i < n; i++) {
-        const time = this.mode === 'tick' ? t.tick[i] * this.base : t.time[i];
-        const key = Math.round(time * 100) + '\u0001' + t.lane[i] + '\u0001'
-          + this.sustains[t.si[i]] + '\u0001' + this._typeKey(t.ti[i]);
-        m.set(key, (m.get(key) || 0) + t.count[i]);
+      if (this.digest) {
+        // 128-bit multiset fingerprint: sum of (hash * count) is invariant to splitting a
+        // repeat into several records, so a 79M-group part verifies in ~O(1) memory.
+        let da = 0, db = 0, dc = 0;
+        for (let i = 0; i < n; i++) {
+          const time = this.mode === 'tick' ? t.tick[i] * this.base : t.time[i];
+          const bucket = Math.round(time * 100);
+          let h = Math.imul(bucket ^ (bucket >>> 16), 0x9e3779b1);
+          h = mix32(h ^ Math.imul(t.lane[i], 0x85ebca6b) ^ Math.imul(t.si[i], 0xc2b2ae35) ^ Math.imul(t.ti[i], 0x27d4eb2f));
+          const h2 = mix32(h ^ 0x5bd1e995);
+          const c = t.count[i];
+          da = (da + Math.imul(h, c)) >>> 0;
+          db = (db + Math.imul(h2, c)) >>> 0;
+          dc += c;
+        }
+        this.collected.push({ groups: n, count: dc, a: da, b: db });
+      } else {
+        const m = new Map();
+        for (let i = 0; i < n; i++) {
+          const time = this.mode === 'tick' ? t.tick[i] * this.base : t.time[i];
+          const key = Math.round(time * 100) + '\u0001' + t.lane[i] + '\u0001'
+            + this.sustains[t.si[i]] + '\u0001' + this._typeKey(t.ti[i]);
+          m.set(key, (m.get(key) || 0) + t.count[i]);
+        }
+        this.collected.push(m);
       }
-      this.collected.push(m);
       this.sections.push(n);
       this.groupCount += n;
       return;
@@ -660,6 +702,11 @@ class ChartScanner {
 
   finish() {
     if (this.state !== 'out') throw new Error('unterminated sectionNotes array');
+    if (this.mode === 'unknown') {
+      if (this.timeModeOpt === 'tick') throw new TimeGridMismatch('chart has no usable bpm for tick time mode');
+      this.mode = 'float';
+      this.table.floatMode = true;
+    }
     if (this.leftover.length) {
       // No more input can arrive, so a partial marker at EOF is ordinary skeleton text.
       this._skel(this.leftover, 0, this.leftover.length);
@@ -787,6 +834,7 @@ export async function packFromSource(makeStream, outFile, opts = {}) {
       notesPerSec: scan.noteCount / (scan.ms / 1000),
       attempts: attempt + 1,
       retryReason: lastErr ? lastErr.message : undefined,
+      fixedCommas: scan.fixedCommas,
     };
   }
   throw lastErr || new Error('pack failed');
@@ -1097,22 +1145,230 @@ export function readZipDirectory(zipPath) {
   }
 }
 
+export function openZipEntry(zipPath, entry, opts = {}) {
+  if (entry.csize === 0) return Readable.from([]);
+  const rs = fs.createReadStream(zipPath, {
+    start: entry.dataStart,
+    end: entry.dataStart + entry.csize - 1,
+    highWaterMark: opts.readChunk || (4 << 20),
+  });
+  if (entry.method === 0) return rs;
+  const inf = zlib.createInflateRaw({ chunkSize: opts.inflateChunk || (4 << 20) });
+  rs.on('error', (e) => inf.destroy(e));
+  rs.pipe(inf);
+  return inf;
+}
+
 export async function packZipEntry(zipPath, entry, outFile, opts = {}) {
-  const { Readable } = await import('node:stream');
-  const makeStream = () => {
-    if (entry.csize === 0) return Readable.from([]);
-    const rs = fs.createReadStream(zipPath, {
-      start: entry.dataStart,
-      end: entry.dataStart + entry.csize - 1,
-      highWaterMark: opts.readChunk || (4 << 20),
-    });
-    if (entry.method === 0) return rs;
-    const inf = zlib.createInflateRaw({ chunkSize: opts.inflateChunk || (4 << 20) });
-    rs.on('error', (e) => inf.destroy(e));
-    rs.pipe(inf);
-    return inf;
-  };
-  return packFromSource(makeStream, outFile, { ...opts, source: zipPath + '!' + entry.name, size: entry.usize });
+  return packFromSource(() => openZipEntry(zipPath, entry, opts), outFile, {
+    ...opts, source: zipPath + '!' + entry.name, size: entry.usize,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 7z reading (7-Zip CLI, streamed to stdout — the archive is never unpacked to disk)
+//
+// 7z is a maze of LZMA/LZMA2/BCJ/BCJ2 coders and solid blocks, so instead of
+// re-implementing the decoder we drive the 7-Zip binary that is already on the
+// machine.  7z.exe streams one entry to stdout with "x -so"; the chart scanner
+// consumes it exactly like a ZIP entry.  Listing uses "l -slt -ba" (technical
+// output without the archive summary) and parses the stable per-entry blocks.
+
+const SEVENZ_SIG = Buffer.from([0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c]);
+
+function readFirstBytes(file, n) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const b = Buffer.allocUnsafe(n);
+    const got = fs.readSync(fd, b, 0, n, 0);
+    return b.subarray(0, got);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** 'zip' | '7z' | null, decided by the file signature (not the extension). */
+export function archiveKindOf(file) {
+  const b = readFirstBytes(file, 6);
+  if (b.length >= 4 && b[0] === 0x50 && b[1] === 0x4b
+      && ((b[2] === 0x03 && b[3] === 0x04) || (b[2] === 0x05 && b[3] === 0x06) || (b[2] === 0x07 && b[3] === 0x08))) {
+    return 'zip';
+  }
+  if (b.length >= 6 && b.equals(SEVENZ_SIG)) return '7z';
+  return null;
+}
+
+const SEVENZ_EXE_NAMES = process.platform === 'win32'
+  ? ['7z.exe', '7za.exe', '7zr.exe']
+  : ['7z', '7za', '7zr'];
+
+function isRegularFile(p) {
+  try { return fs.statSync(p).isFile(); } catch { return false; }
+}
+
+function sevenZipSearchDirs(explicit, archive) {
+  const out = [];
+  const add = (d) => { if (d) out.push(String(d)); };
+  if (explicit) add(explicit);
+  if (process.env.CHARTPACK_7Z) add(process.env.CHARTPACK_7Z);
+  // Next to chartpack.mjs, next to node.exe (portable bundle), next to the archive, cwd.
+  add(path.dirname(fileURLToPath(import.meta.url)));
+  add(path.dirname(process.execPath));
+  if (archive) add(path.dirname(path.resolve(archive)));
+  add(process.cwd());
+  for (const d of String(process.env.PATH || '').split(path.delimiter)) add(d);
+  if (process.platform === 'win32') {
+    add(process.env.ProgramFiles);
+    add(process.env['ProgramFiles(x86)']);
+    add(process.env.ProgramW6432);
+    add(path.join(process.env.LOCALAPPDATA || '', 'Programs', '7-Zip'));
+    add('C:\\Program Files\\7-Zip');
+    add('C:\\Program Files (x86)\\7-Zip');
+    add('C:\\7-Zip');
+  } else {
+    add('/usr/bin');
+    add('/usr/local/bin');
+    add('/opt/homebrew/bin');
+  }
+  return out;
+}
+
+/** Absolute path of a usable 7z/7za/7zr executable, or null. */
+export function findSevenZip(explicit, archive) {
+  for (const d of sevenZipSearchDirs(explicit, archive)) {
+    if (!d) continue;
+    if (isRegularFile(d)) return path.resolve(d);
+    for (const name of SEVENZ_EXE_NAMES) {
+      const p = path.join(d, name);
+      if (isRegularFile(p)) return p;
+    }
+  }
+  return null;
+}
+
+function requireSevenZip(explicit, archive) {
+  const exe = findSevenZip(explicit, archive);
+  if (exe) return exe;
+  throw new Error('未找到 7-Zip（7z.exe）。请安装 7-Zip，或把 7z.exe 放到 chartpack.mjs / chartpack-ui.exe 旁边，或用 --7z=PATH 指定路径。');
+}
+
+/** Parse the "l -slt -ba" blocks: path first, then Size, Packed Size, ... */
+export function parseSevenZipListing(text) {
+  const entries = [];
+  const blocks = String(text).replace(/\r\n/g, '\n').split(/\n\s*\n/);
+  for (const block of blocks) {
+    const lines = block.split('\n');
+    while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+    if (!lines.length) continue;
+    const first = lines[0];
+    const eq = first.indexOf(' = ');
+    if (eq < 0) continue;
+    const name = first.slice(eq + 3);
+    if (!name) continue;
+
+    let usize = 0;
+    if (lines[1]) {
+      const e2 = lines[1].indexOf(' = ');
+      if (e2 >= 0) {
+        const v = Number(lines[1].slice(e2 + 3).trim());
+        if (Number.isFinite(v) && v >= 0) usize = v;
+      }
+    }
+    let crc = null;
+    let isDir = /[\\/]$/.test(name);
+    let encrypted = false;
+    for (const line of lines) {
+      const p = line.indexOf(' = ');
+      if (p < 0) continue;
+      const key = line.slice(0, p).trim();
+      const v = line.slice(p + 3).trim();
+      if (v === 'D') isDir = true;
+      if (!crc && /^CRC(32)?$/i.test(key) && /^[0-9A-Fa-f]{8}$/.test(v)) crc = v.toUpperCase();
+      if (v === '+' && /encrypt|加密|暗号/i.test(key)) encrypted = true;
+    }
+    entries.push({ name, usize, csize: 0, crc, isDir, encrypted });
+  }
+  return entries;
+}
+
+export function readSevenZipDirectory(archive, opts = {}) {
+  const abs = path.resolve(archive);
+  const sevenZip = requireSevenZip(opts.sevenZip, abs);
+  const r = spawnSync(sevenZip, ['l', '-slt', '-ba', '-sccUTF-8', '-y', '--', abs], {
+    windowsHide: true,
+    encoding: 'utf8',
+    timeout: opts.listTimeout || 120000,
+    maxBuffer: 128 << 20,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (r.error) throw new Error('无法运行 7-Zip: ' + r.error.message + ' (' + sevenZip + ')');
+  if (r.status !== 0) {
+    const detail = String((r.stderr || '') + (r.stdout || '')).trim();
+    throw new Error('7z 无法读取压缩包 ' + path.basename(abs) + '（exit ' + r.status + '）'
+      + (detail ? ': ' + detail.split(/\r?\n/).slice(0, 4).join(' | ') : ''));
+  }
+  const entries = parseSevenZipListing(r.stdout || '');
+  if (!entries.length) throw new Error('7z 压缩包为空或无法解析: ' + abs);
+  return { archivePath: abs, kind: '7z', sevenZip, entries, size: fs.statSync(abs).size };
+}
+
+/** One 7z entry as a Readable; killing the stream kills the 7z process. */
+export function openSevenZipEntry(archive, entry, opts = {}) {
+  const abs = path.resolve(archive);
+  const sevenZip = requireSevenZip(opts.sevenZip, abs);
+  const child = spawn(sevenZip, ['x', '-so', '-bd', '-bb0', '-y', '-spd', '-sccUTF-8', '--', abs, entry.name], {
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stderr = '';
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', (d) => { if (stderr.length < 16384) stderr += d; });
+  const closed = new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', (code, signal) => resolve({ code, signal }));
+  });
+  closed.catch(() => {});
+
+  async function* chunks() {
+    try {
+      for await (const chunk of child.stdout) yield chunk;
+      const { code, signal } = await closed;
+      if (code !== 0) {
+        throw new Error('7z 解压失败（' + (code != null ? 'exit ' + code : 'signal ' + signal) + '）: '
+          + entry.name + (stderr.trim() ? ' — ' + stderr.trim() : ''));
+      }
+    } finally {
+      if (child.exitCode === null && !child.killed) { try { child.kill(); } catch (e) {} }
+    }
+  }
+  return Readable.from(chunks(), { objectMode: false });
+}
+
+export async function packSevenZipEntry(archive, entry, outFile, opts = {}) {
+  if (entry.encrypted) throw new Error('encrypted 7z entry not supported: ' + entry.name);
+  return packFromSource(() => openSevenZipEntry(archive, entry, opts), outFile, {
+    ...opts, source: archive + '!' + entry.name, size: entry.usize,
+  });
+}
+
+/** Open a ZIP or 7z entry by archive kind. */
+export function openArchiveEntry(kind, archive, entry, opts = {}) {
+  if (kind === 'zip') return openZipEntry(archive, entry, opts);
+  if (kind === '7z') return openSevenZipEntry(archive, entry, opts);
+  throw new Error('unknown archive kind: ' + kind);
+}
+
+/** ZIP and 7z directories behind one shape: { archivePath, kind, entries }. */
+export function readArchiveDirectory(archive, opts = {}) {
+  const abs = path.resolve(archive);
+  const kind = archiveKindOf(abs);
+  if (kind === 'zip') {
+    const dir = readZipDirectory(abs);
+    for (const e of dir.entries) e.isDir = e.dataStart < 0;
+    return { archivePath: abs, kind, entries: dir.entries, size: dir.size };
+  }
+  if (kind === '7z') return readSevenZipDirectory(abs, opts);
+  throw new Error('不是 ZIP 或 7z 压缩包: ' + abs);
 }
 
 // ---------------------------------------------------------------------------
@@ -1124,9 +1380,10 @@ function typeKeyOf(ty) {
   return '2:' + String(ty.value);
 }
 
-export function collectPack(packFile) {
+export function collectPack(packFile, opts = {}) {
   const pack = readPack(packFile);
   const { header, skeleton, groupRaw } = pack;
+  const digest = !!opts.digest;
   const segments = skeleton.toString('latin1').split('\u0000');
   if (segments.length !== header.sectionGroups.length + 1) throw new Error('skeleton markers != sections');
   const r = new Reader(groupRaw);
@@ -1135,7 +1392,9 @@ export function collectPack(packFile) {
   let total = 0;
   for (let si = 0; si < header.sectionGroups.length; si++) {
     const n = header.sectionGroups[si];
-    const m = new Map();
+    let m = null;
+    let da = 0, db = 0, dc = 0;
+    if (!digest) m = new Map();
     let prevTick = 0;
     for (let gi = 0; gi < n; gi++) {
       let time;
@@ -1147,14 +1406,24 @@ export function collectPack(packFile) {
         time = r.double();
       }
       const lane = unzigzag(r.varint());
-      const sus = header.sustains[r.varint()];
+      const susIdx = r.varint();
       const ti = r.varint();
       const count = r.varint();
-      const key = Math.round(time * 100) + '\u0001' + lane + '\u0001' + sus + '\u0001' + typeKeyOf(header.types[ti]);
-      m.set(key, (m.get(key) || 0) + count);
+      if (digest) {
+        const bucket = Math.round(time * 100);
+        let h = Math.imul(bucket ^ (bucket >>> 16), 0x9e3779b1);
+        h = mix32(h ^ Math.imul(lane, 0x85ebca6b) ^ Math.imul(susIdx, 0xc2b2ae35) ^ Math.imul(ti, 0x27d4eb2f));
+        const h2 = mix32(h ^ 0x5bd1e995);
+        da = (da + Math.imul(h, count)) >>> 0;
+        db = (db + Math.imul(h2, count)) >>> 0;
+        dc += count;
+      } else {
+        const key = Math.round(time * 100) + '\u0001' + lane + '\u0001' + header.sustains[susIdx] + '\u0001' + typeKeyOf(header.types[ti]);
+        m.set(key, (m.get(key) || 0) + count);
+      }
       total += count;
     }
-    sections.push(m);
+    sections.push(digest ? { groups: n, count: dc, a: da, b: db } : m);
   }
   if (r.p !== groupRaw.length) throw new Error('group stream has trailing bytes');
   return {
@@ -1163,6 +1432,7 @@ export function collectPack(packFile) {
     skeletonLen: skeleton.length,
     sections,
     notes: total,
+    digest,
   };
 }
 
@@ -1185,6 +1455,7 @@ export async function collectSource(makeStream, opts = {}) {
         groups: scan.groupCount,
         timeMode: scan.mode,
         bpm: scan.bpm,
+        base: scan.base,
       };
     } catch (e) {
       if (e && e.code === 'TIMEGRID' && attempt + 1 < attempts) { lastErr = e; continue; }
@@ -1195,12 +1466,19 @@ export async function collectSource(makeStream, opts = {}) {
 }
 
 export async function verifyPack(packFile, makeStream, opts = {}) {
-  const pack = collectPack(packFile);
+  const head = readHeader(packFile).header;
+  // Exact per-section Maps are the strongest check but need ~100 B per unique group.  Above
+  // a few million groups that no longer fits in a normal Node heap, so switch to the
+  // order-independent 128-bit fingerprint (collision probability ~2^-64 per section).
+  const useDigest = opts.digest != null ? !!opts.digest : Number(head.groups) > 5000000;
+  const pack = collectPack(packFile, { digest: useDigest });
   // Scan the source with the *pack's* time mode.  A float pack stores the exact doubles from
   // the original scan; re-deriving them from ticks here would shift the 0.01 ms comparison
   // buckets by up to 1e-4 ms and produce false mismatches.
   const src = await collectSource(makeStream, {
     ...opts,
+    digest: useDigest,
+    base: pack.header.base,
     timeMode: pack.header.timeMode === 'float' ? 'float' : 'tick',
   });
   const problems = [];
@@ -1212,6 +1490,14 @@ export async function verifyPack(packFile, makeStream, opts = {}) {
   let firstBad = -1;
   for (let i = 0; i < n; i++) {
     const a = pack.sections[i], b = src.sections[i];
+    if (useDigest) {
+      if (a.groups !== b.groups || a.count !== b.count || a.a !== b.a || a.b !== b.b) {
+        firstBad = i;
+        problems.push('section ' + i + ' fingerprint differs');
+        break;
+      }
+      continue;
+    }
     if (a.size !== b.size) { firstBad = i; problems.push('section ' + i + ' group count ' + a.size + ' != ' + b.size); break; }
     let bad = false;
     for (const [k, v] of a) {
@@ -1223,6 +1509,7 @@ export async function verifyPack(packFile, makeStream, opts = {}) {
     ok: problems.length === 0,
     problems,
     firstBadSection: firstBad,
+    verifyMode: useDigest ? 'digest' : 'exact',
     packNotes: pack.notes,
     sourceNotes: src.notes,
     sections: pack.sections.length,
@@ -1238,16 +1525,21 @@ export async function verifyPack(packFile, makeStream, opts = {}) {
 const SKIP_JSON = /^(events|meta)\.json$/i;
 const PARTS_JSON = /\.parts\.json$/i;
 
+function baseNameOf(name) {
+  const i = Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\'));
+  return i >= 0 ? name.slice(i + 1) : name;
+}
+
 function wantedJson(name) {
   if (!/\.json$/i.test(name)) return false;
-  const base = path.basename(name);
+  const base = baseNameOf(name);
   if (SKIP_JSON.test(base)) return false;
   if (PARTS_JSON.test(base)) return false;
   return true;
 }
 
 function packNameFor(name) {
-  return path.basename(name).replace(/\.json$/i, '.chartpack');
+  return baseNameOf(name).replace(/\.json$/i, '.chartpack');
 }
 
 function humanBytes(n) {
@@ -1262,7 +1554,8 @@ function humanBytes(n) {
 
 async function runTask(task) {
   if (task.kind === 'file') return packFile(task.file, task.out, task.opts || {});
-  if (task.kind === 'zip') return packZipEntry(task.zipPath, task.entry, task.out, task.opts || {});
+  if (task.kind === 'zip') return packZipEntry(task.archive, task.entry, task.out, task.opts || {});
+  if (task.kind === '7z') return packSevenZipEntry(task.archive, task.entry, task.out, task.opts || {});
   throw new Error('unknown task ' + task.kind);
 }
 
@@ -1431,11 +1724,12 @@ async function cmdPackDir(flags) {
   if (failed) process.exitCode = 1;
 }
 
-async function cmdPackZip(flags) {
-  const zip = flags._[0];
-  if (!zip) throw new Error('usage: pack-zip <archive.zip> [--out-dir=DIR] [--match=TEXT] [--force] [--jobs=N]');
-  const dir = readZipDirectory(zip);
-  const outDir = path.resolve(flags['out-dir'] || path.dirname(path.resolve(zip)));
+async function cmdPackArchive(flags) {
+  const archive = flags._[0];
+  if (!archive) throw new Error('usage: pack-zip <archive.zip|archive.7z> [--out-dir=DIR] [--match=TEXT] [--only=...] [--force] [--jobs=N] [--7z=PATH]');
+  const dir = readArchiveDirectory(archive, { sevenZip: flags['7z'] });
+  const kind = dir.kind;
+  const outDir = path.resolve(String(flags['out-dir'] || path.dirname(path.resolve(dir.archivePath))));
   fs.mkdirSync(outDir, { recursive: true });
   const match = flags.match ? String(flags.match).toLowerCase() : null;
   const only = flags.only ? new Set(String(flags.only).split(',').map((s) => s.trim().toLowerCase())) : null;
@@ -1443,21 +1737,25 @@ async function cmdPackZip(flags) {
   let skipped = 0, totalBytes = 0;
   const t0 = Date.now();
   for (const e of dir.entries) {
-    if (e.dataStart < 0) continue;
-    const base = path.basename(e.name);
+    if (e.isDir) continue;
+    const base = baseNameOf(e.name);
     if (!wantedJson(base)) continue;
     if (match && !e.name.toLowerCase().includes(match)) continue;
     if (only && !only.has(base.toLowerCase())) continue;
     const out = path.join(outDir, packNameFor(base));
     if (fs.existsSync(out) && !flags.force) { skipped++; console.error('skip (exists)', base); continue; }
     totalBytes += e.usize;
-    tasks.push({ kind: 'zip', zipPath: zip, entry: e, out, opts: { timeMode: flags['time-mode'] || 'auto' }, _name: base, _bytes: e.usize });
+    tasks.push({
+      kind, archive: dir.archivePath, entry: e, out,
+      opts: { timeMode: flags['time-mode'] || 'auto', sevenZip: dir.sevenZip },
+      _name: base, _bytes: e.usize,
+    });
   }
-  const basePlan = { event: 'plan', kind: 'zip', input: zip, outputDir: outDir, totalFiles: tasks.length, totalBytes, jobs: Number(flags.jobs || 0), skipped, entries: dir.entries.length };
+  const basePlan = { event: 'plan', kind, input: archive, outputDir: outDir, totalFiles: tasks.length, totalBytes, jobs: Number(flags.jobs || 0), skipped, entries: dir.entries.length };
   if (!tasks.length) {
     emitProgress(flags, basePlan);
-    emitProgress(flags, { event: 'summary', kind: 'zip', input: zip, outputDir: outDir, totalFiles: 0, packed: 0, failed: 0, skipped, totalBytes: 0, totalOut: 0, ratio: 0, elapsedMs: Date.now() - t0, jobs: 0 });
-    console.log(JSON.stringify({ zip, outDir, entries: dir.entries.length, skipped, packed: 0 }, null, 2));
+    emitProgress(flags, { event: 'summary', kind, input: archive, outputDir: outDir, totalFiles: 0, packed: 0, failed: 0, skipped, totalBytes: 0, totalOut: 0, ratio: 0, elapsedMs: Date.now() - t0, jobs: 0 });
+    console.log(JSON.stringify({ archive, kind, outDir, entries: dir.entries.length, skipped, packed: 0 }, null, 2));
     return;
   }
   const cores = os.availableParallelism ? os.availableParallelism() : os.cpus().length;
@@ -1477,38 +1775,32 @@ async function cmdPackZip(flags) {
     console.log('[' + String(i + 1).padStart(width) + '/' + tasks.length + ']', task._name,
       humanBytes(r.jsonBytes), '->', humanBytes(r.outBytes), '(' + r.ratio.toFixed(1) + 'x)',
       r.notes + ' notes /', r.groups + ' groups', r.timeMode,
-      r.mbps.toFixed(0) + ' MB/s', (r.totalMs / 1000).toFixed(2) + 's');
+      r.mbps.toFixed(0) + ' MB/s', (r.totalMs / 1000).toFixed(2) + 's',
+      r.fixedCommas ? '+' + r.fixedCommas + ' comma(s) fixed' : '');
   }, (task, i) => {
     emitProgress(flags, { event: 'file-start', index: i, name: task._name, inputBytes: task._bytes, output: task.out, total: tasks.length });
   });
-  emitProgress(flags, { event: 'summary', kind: 'zip', input: zip, outputDir: outDir, totalFiles: tasks.length, packed: tasks.length - failed, failed, skipped, totalBytes, totalOut, ratio: totalOut > 0 ? totalBytes / totalOut : 0, elapsedMs: Date.now() - t0, jobs });
-  console.log(JSON.stringify({ zip, outDir, entries: dir.entries.length, skipped, packed: tasks.length - failed, failed, totalIn, totalOut, ratio: totalOut > 0 ? totalIn / totalOut : 0 }, null, 2));
+  emitProgress(flags, { event: 'summary', kind, input: archive, outputDir: outDir, totalFiles: tasks.length, packed: tasks.length - failed, failed, skipped, totalBytes, totalOut, ratio: totalOut > 0 ? totalBytes / totalOut : 0, elapsedMs: Date.now() - t0, jobs });
+  console.log(JSON.stringify({ archive, kind, outDir, entries: dir.entries.length, skipped, packed: tasks.length - failed, failed, totalIn, totalOut, ratio: totalOut > 0 ? totalIn / totalOut : 0 }, null, 2));
   if (failed) process.exitCode = 1;
 }
 
 async function cmdVerify(flags) {
   const [pack, src] = flags._;
   if (!pack || !src) throw new Error('usage: verify <pack> <source.json>');
-  const r = await verifyPack(pack, () => fs.createReadStream(src, { highWaterMark: 8 << 20 }), { timeMode: flags['time-mode'] || 'auto' });
+  const r = await verifyPack(pack, () => fs.createReadStream(src, { highWaterMark: 8 << 20 }), { timeMode: flags['time-mode'] || 'auto', digest: flags.digest ? true : undefined });
   console.log(JSON.stringify(r, null, 2));
   if (!r.ok) process.exitCode = 1;
   return r;
 }
 
-async function cmdVerifyZip(flags) {
-  const [pack, zip, entryName] = flags._;
-  if (!pack || !zip || !entryName) throw new Error('usage: verify-zip <pack> <zip> <entry-name>');
-  const dir = readZipDirectory(zip);
-  const entry = dir.entries.find((e) => e.name === entryName || path.basename(e.name) === entryName);
-  if (!entry) throw new Error('zip entry not found: ' + entryName);
-  const r = await verifyPack(pack, () => {
-    const rs = fs.createReadStream(zip, { start: entry.dataStart, end: entry.dataStart + entry.csize - 1, highWaterMark: 4 << 20 });
-    if (entry.method === 0) return rs;
-    const inf = zlib.createInflateRaw({ chunkSize: 4 << 20 });
-    rs.on('error', (e) => inf.destroy(e));
-    rs.pipe(inf);
-    return inf;
-  }, { timeMode: flags['time-mode'] || 'auto' });
+async function cmdVerifyArchive(flags) {
+  const [pack, archive, entryName] = flags._;
+  if (!pack || !archive || !entryName) throw new Error('usage: verify-zip <pack> <archive.zip|archive.7z> <entry-name>');
+  const dir = readArchiveDirectory(archive, { sevenZip: flags['7z'] });
+  const entry = dir.entries.find((e) => e.name === entryName || baseNameOf(e.name) === entryName);
+  if (!entry) throw new Error('archive entry not found: ' + entryName);
+  const r = await verifyPack(pack, () => openArchiveEntry(dir.kind, dir.archivePath, entry, { sevenZip: dir.sevenZip }), { timeMode: flags['time-mode'] || 'auto', digest: flags.digest ? true : undefined });
   console.log(JSON.stringify(r, null, 2));
   if (!r.ok) process.exitCode = 1;
   return r;
@@ -1523,11 +1815,11 @@ async function main() {
     else if (cmd === 'unpack') await cmdUnpack(flags);
     else if (cmd === 'info') await cmdInfo(flags);
     else if (cmd === 'pack-dir') await cmdPackDir(flags);
-    else if (cmd === 'pack-zip' || cmd === 'unzip-pack') await cmdPackZip(flags);
+    else if (cmd === 'pack-zip' || cmd === 'pack-7z' || cmd === 'pack-archive' || cmd === 'unzip-pack') await cmdPackArchive(flags);
     else if (cmd === 'verify') await cmdVerify(flags);
-    else if (cmd === 'verify-zip') await cmdVerifyZip(flags);
+    else if (cmd === 'verify-zip' || cmd === 'verify-7z' || cmd === 'verify-archive') await cmdVerifyArchive(flags);
     else {
-      console.error('usage: chartpack.mjs pack|unpack|info|pack-dir|pack-zip|verify|verify-zip ...');
+      console.error('usage: chartpack.mjs pack|unpack|info|pack-dir|pack-zip|pack-7z|verify|verify-zip|verify-7z ...');
       process.exit(2);
     }
   } catch (e) {
