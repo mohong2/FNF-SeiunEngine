@@ -7,6 +7,7 @@ import openfl.display.BitmapData;
 import openfl.events.Event;
 import sys.FileSystem;
 import backend.VideoPreloader;
+import backend.CompatEngine;
 
 /**
  * hxCodec 2.5.x `vlc.MP4Handler` compatibility layer, backed by hxvlc.
@@ -100,8 +101,15 @@ class MP4Handler extends FlxInternalVideo
 	#if FLX_KEYBOARD
 	public function update(?e:Event):Void
 	{
+		// Legacy pipeline used by 0.6.3 / 0.7.3 startVideo: the simulated engine
+		// version wins over canSkip. 0.6.3 always skips on the key press; 0.7.3
+		// never skips. 1.0.4 startVideo uses objects.VideoSprite (long-press accept).
+		var allowSkip:Bool = canSkip;
+		if (CompatEngine.is063()) allowSkip = true;
+		else if (CompatEngine.is073()) allowSkip = false;
+
 		// Original hxCodec behavior: ENTER / SPACE skips the video.
-		if (canSkip && (FlxG.keys.justPressed.ENTER || FlxG.keys.justPressed.SPACE) && isPlaying)
+		if (allowSkip && (FlxG.keys.justPressed.ENTER || FlxG.keys.justPressed.SPACE) && isPlaying)
 			finishVideo();
 	}
 	#end

@@ -35,7 +35,7 @@ classpath or defines are needed.
 Engine entry points wired to these classes:
 
 * `backend.VideoSpriteManager` -> `vlc.MP4Sprite`
-* `states.PlayState.startVideo` -> `vlc.MP4Handler`
+* `states.PlayState.startVideo` -> `vlc.MP4Handler` (0.6.3 / 0.7.3) or `objects.VideoSprite` (1.0.4)
 * `script.hscript.HScript` -> registers all six classes for mods
 
 ## hxvlc fork & installation

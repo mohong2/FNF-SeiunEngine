@@ -164,6 +164,13 @@ class Controls extends FlxActionSet
 	var _back = new FlxActionDigital(Action.BACK);
 	var _pause = new FlxActionDigital(Action.PAUSE);
 	var _reset = new FlxActionDigital(Action.RESET);
+	// PRESSED-state counterparts for pressed(name) (e.g. the 1.0.4 video skip
+	// hold). The ACCEPT/BACK/... getters keep using the JUST_PRESSED actions
+	// above; these names are only consumed by pressed().
+	var _acceptHeld = new FlxActionDigital('accept-held');
+	var _backHeld = new FlxActionDigital('back-held');
+	var _pauseHeld = new FlxActionDigital('pause-held');
+	var _resetHeld = new FlxActionDigital('reset-held');
 	#if ONLINE_ALLOWED
 	var _taunt = new FlxActionDigital(Action.TAUNT);
 	var _fav = new FlxActionDigital(Action.FAV);
@@ -364,6 +371,10 @@ class Controls extends FlxActionSet
 		add(_back);
 		add(_pause);
 		add(_reset);
+		add(_acceptHeld);
+		add(_backHeld);
+		add(_pauseHeld);
+		add(_resetHeld);
 		#if ONLINE_ALLOWED
 		add(_taunt);
 		add(_fav);
@@ -407,6 +418,10 @@ class Controls extends FlxActionSet
 		add(_back);
 		add(_pause);
 		add(_reset);
+		add(_acceptHeld);
+		add(_backHeld);
+		add(_pauseHeld);
+		add(_resetHeld);
 		#if ONLINE_ALLOWED
 		add(_taunt);
 		add(_fav);
@@ -665,12 +680,16 @@ class Controls extends FlxActionSet
 				func(_note_downR, JUST_RELEASED);
 			case ACCEPT:
 				func(_accept, JUST_PRESSED);
+				func(_acceptHeld, PRESSED);
 			case BACK:
 				func(_back, JUST_PRESSED);
+				func(_backHeld, PRESSED);
 			case PAUSE:
 				func(_pause, JUST_PRESSED);
+				func(_pauseHeld, PRESSED);
 			case RESET:
 				func(_reset, JUST_PRESSED);
+				func(_resetHeld, PRESSED);
 			#if ONLINE_ALLOWED
 			case TAUNT:
 				func(_taunt, JUST_PRESSED);
@@ -1138,7 +1157,13 @@ class Controls extends FlxActionSet
 
 	public function pressed(actionName:String):Bool
 	{
-		var holdAction = byName.get(actionName);
+		// Accept/back/pause/reset have a PRESSED-state twin (e.g. <name>-held)
+		// so pressed() really means "is held"; the old JUST_PRESSED actions stay
+		// reachable via justPressed() and the ACCEPT/... getters.
+		var holdAction = byName.get(actionName + '-held');
+		if (holdAction != null)
+			return holdAction.check();
+		holdAction = byName.get(actionName);
 		if (holdAction != null)
 			return holdAction.check();
 		return false;

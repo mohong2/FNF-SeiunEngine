@@ -477,6 +477,25 @@ Paths 的全局模组扫描）、`stages/*.json`、`data/settings.json`、
   `setGraphicSize` / `addByPrefix` 仍是 Int）；
 * `playMusic` / `playSound` 缺少音效名时直接返回。
 
+## 6. 视频 startVideo 三模式对齐 / Video startVideo
+
+`PlayState.startVideo(name, forMidSong, canSkip, loop, playOnLoad)` 的参数与 1.0.4 一致，
+现在按 `CompatEngine` 的模拟版本分派：
+
+| 模式 | 管线 | 跳过行为 |
+|---|---|---|
+| 0.6.3 | `vlc.MP4Handler` | 无视 `canSkip`：按 ENTER / SPACE 立即跳过 |
+| 0.7.3 | `vlc.MP4Handler` | 无视 `canSkip`：不能跳过 |
+| 1.0.4 | 新增 `objects.VideoSprite`（canPause / inCutscene / playbackRate / onVideoEnd / GameOver 挂载同 1.0.4） | `canSkip=true` 时按住 accept 一秒跳过并显示 FlxPieDial 圆环；`canSkip=false` 无跳过 |
+
+* `Controls.pressed('accept' / 'back' / 'pause' / 'reset')` 现在读真正的 PRESSED 态（新增
+  `*-held` action）；`ACCEPT` / `BACK` / … getter 仍是原来的 JUST_PRESSED 边沿，菜单逻辑不变。
+* 1.0.4 的 Lua `startVideo` 会先移除旧 `videoCutscene` 并保存返回值；`videoCutscene` 也跟随
+  `playbackRate`、死亡与离场清理。
+* 1.0.4 的 `FlxPieDial(…, true, 24)` 老参数顺序由 flixel-addons 的 `FlxPieDial` 构造函数
+  兼容（第 6 参 Bool = 旧签名 Clockwise，第 7 参 = InnerRadius）；现有的
+  `FlxPieDialShape` 新签名调用不变。
+
 ## 保持不变的 / Deliberately unchanged
 
 * 0.6.3 与 0.7.3 模式下，本引擎原生默认值、UI 结构和回调时序照旧。

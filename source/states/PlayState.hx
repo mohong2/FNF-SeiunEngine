@@ -93,6 +93,7 @@ import sys.io.File;
 import vlc.MP4Handler as VideoHandler;
 import backend.VideoPreloader;
 #end
+import objects.VideoSprite;
 
 using StringTools;
 
@@ -2529,6 +2530,11 @@ class PlayState extends MusicBeatState
 		FlxAnimationController.globalSpeed = value;
 		TraceManager.debug('trace.playState.animSpeed', 'Anim speed: {}', [FlxAnimationController.globalSpeed]);
 		Conductor.safeZoneOffset = (ClientPrefs.data.safeFrames / 60) * 1000 * value;
+		#if hxvlc
+		// 1.0.4: 视频过场（尤其 forMidSong 的 mid-song 视频）跟随 playbackRate。
+		if(videoCutscene != null && videoCutscene.videoSprite != null && videoCutscene.videoSprite.bitmap != null)
+			videoCutscene.videoSprite.bitmap.rate = value;
+		#end
 		setOnScripts('playbackRate', playbackRate);
 		return value;
 	}
@@ -2683,23 +2689,28 @@ class PlayState extends MusicBeatState
 	var video:VideoHandler = null;
 	var videoPlaying:Bool = false;
 	#end
+	/** 1.0.4 的 startVideo 返回的 objects.VideoSprite（旧模式保持 null）。 */
+	public var videoCutscene:VideoSprite = null;
 	/**
 	 * 播放视频。
 	 *
-	 * 参数与 Psych Engine 1.0.4 的 `PlayState.startVideo` 对齐（全部可选，
-	 * 旧调用点只传 name，行为完全不变）:
+	 * 参数与 Psych Engine 1.0.4 的 `PlayState.startVideo` 对齐（全部可选）：
 	 *   - forMidSong : true = 歌曲中途播放，不进入 cutscene、不触发 startAndEnd；
-	 *   - canSkip    : 是否允许按键跳过；
+	 *   - canSkip    : 仅 1.0.4 模式生效（0.6.3 恒可跳，0.7.3 恒不可跳）；
 	 *   - loop       : 是否循环播放；
 	 *   - playOnLoad : 加载后是否立刻播放。
 	 *
-	 * English: Plays a video. Signature matches Psych Engine 1.0.4's
-	 * `PlayState.startVideo`; every new parameter is optional, so existing
-	 * one-argument call sites keep their exact previous behaviour.
+	 * 0.6.3 / 0.7.3 继续使用 vlc.MP4Handler；只有 1.0.4 模式走完整的
+	 * objects.VideoSprite 管线（按住 accept 一秒跳过，可用 canSkip 开关）。
 	 */
-	public function startVideo(name:String, forMidSong:Bool = false, canSkip:Bool = true, loop:Bool = false, playOnLoad:Bool = true)
+	public function startVideo(name:String, forMidSong:Bool = false, canSkip:Bool = true, loop:Bool = false, playOnLoad:Bool = true):VideoSprite
 	{
 		#if VIDEOS_ALLOWED
+		#if hxvlc
+		if (CompatEngine.is104())
+			return startVideo104(name, forMidSong, canSkip, loop, playOnLoad);
+		#end
+
 		// 1.0.4: forMidSong 时不进入过场状态；其余情况保持旧行为。
 		if (!forMidSong)
 			inCutscene = true;
@@ -2717,7 +2728,7 @@ class PlayState extends MusicBeatState
 				startAndEnd();
 			else
 				videoPlaying = false;
-			return;
+			return null;
 		}
 
 		// First-time LibVLC initialization can be expensive (plugin cache scan).
@@ -2729,7 +2740,9 @@ class PlayState extends MusicBeatState
 				return;
 
 			video = new VideoHandler();
-			video.canSkip = canSkip;
+			// 0.6.3 无视 canSkip 立即跳；0.7.3 无视 canSkip 永不跳。
+			// 1.0.4 走 VideoSprite 分支，不会到这里。
+			video.canSkip = CompatEngine.is063() ? true : (CompatEngine.is073() ? false : canSkip);
 			video.autoPlay = playOnLoad;
 			video.finishCallback = function()
 			{
@@ -2748,9 +2761,76 @@ class PlayState extends MusicBeatState
 		#else
 		FlxG.log.warn('Platform not supported!');
 		if (!forMidSong) startAndEnd();
-		return;
 		#end
+		return null;
 	}
+
+	#if (VIDEOS_ALLOWED && hxvlc)
+	/**
+	 * Psych Engine 1.0.4 的 startVideo 实现：objects.VideoSprite + 长按 accept 跳过。
+	 * 仍用 VideoPreloader.whenReady 等 LibVLC 就绪（已就绪时会同步执行）。
+	 */
+	function startVideo104(name:String, forMidSong:Bool = false, canSkip:Bool = true, loop:Bool = false, playOnLoad:Bool = true):VideoSprite
+	{
+		inCutscene = !forMidSong;
+		canPause = forMidSong;
+
+		var foundFile:Bool = false;
+		var fileName:String = Paths.video(name);
+
+		#if sys
+		if (FileSystem.exists(fileName))
+		#else
+		if (OpenFlAssets.exists(fileName))
+		#end
+		foundFile = true;
+
+		if (foundFile)
+		{
+			var createdVideo:VideoSprite = null;
+			VideoPreloader.whenReady(function():Void
+			{
+				if (PlayState.instance != this) return;
+
+				videoCutscene = new VideoSprite(fileName, forMidSong, canSkip, loop);
+				createdVideo = videoCutscene;
+				if(forMidSong) videoCutscene.videoSprite.bitmap.rate = playbackRate;
+
+				// Finish callback
+				if (!forMidSong)
+				{
+					function onVideoEnd():Void
+					{
+						if (!isDead && generatedMusic && PlayState.SONG.notes[Std.int(curStep / 16)] != null && !endingSong && !isCameraOnForcedPos)
+						{
+							moveCameraSection();
+							FlxG.camera.snapToTarget();
+						}
+						videoCutscene = null;
+						canPause = true;
+						inCutscene = false;
+						startAndEnd();
+					}
+					videoCutscene.finishCallback = onVideoEnd;
+					videoCutscene.onSkip = onVideoEnd;
+				}
+				if (GameOverSubstate.instance != null && isDead) GameOverSubstate.instance.add(videoCutscene);
+				else add(videoCutscene);
+
+				if (playOnLoad)
+					videoCutscene.play();
+			});
+			return createdVideo;
+		}
+
+		#if (LUA_ALLOWED || HSCRIPT_ALLOWED)
+		addTextToDebug("Video not found: " + fileName, FlxColor.RED);
+		#else
+		FlxG.log.error("Video not found: " + fileName);
+		#end
+		return null;
+	}
+	#end
 
 	function startAndEnd()
 	{
@@ -6531,6 +6611,14 @@ class PlayState extends MusicBeatState
 				deathCounter++;
 
 				paused = true;
+				#if hxvlc
+				// 1.0.4: 死亡时强制结束还在播的 VideoSprite 过场。
+				if(videoCutscene != null)
+				{
+					videoCutscene.destroy();
+					videoCutscene = null;
+				}
+				#end
 
 				vocals.stop();
 				vocalsPlayer.stop();
@@ -10848,6 +10936,13 @@ if (CompatEngine.isModern() && hasActiveScripts()) {
 		Scripts.clear();
 
 		#if hxvlc
+		// 1.0.4: 离开曲目时先结束 1.0.4 的 VideoSprite 过场，再走通用清理。
+		if (videoCutscene != null)
+		{
+			videoCutscene.destroy();
+			videoCutscene = null;
+		}
+
 		// Safety net: mods often create video objects from Lua/HScript and
 		// forget to dispose them. Every leaked FlxInternalVideo keeps a
 		// libVLC media player decoding frames, so clean up anything that is

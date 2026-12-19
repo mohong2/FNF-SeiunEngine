@@ -3548,7 +3548,19 @@ class FunkinLua {
 		Lua_helper.add_callback(lua, "startVideo", function(videoFile:String, ?canSkip:Bool = true, ?forMidSong:Bool = false, ?shouldLoop:Bool = false, ?playOnLoad:Bool = true) {
 			#if VIDEOS_ALLOWED
 			if(FileSystem.exists(Paths.video(videoFile))) {
-				PlayState.instance.startVideo(videoFile, forMidSong, canSkip, shouldLoop, playOnLoad);
+				// 1.0.4: 新调用先清掉旧 videoCutscene，并保存 startVideo 的返回值。
+				// 0.6.3 / 0.7.3 保持原来只调用的写法。
+				if (CompatEngine.is104())
+				{
+					if (PlayState.instance.videoCutscene != null)
+					{
+						PlayState.instance.remove(PlayState.instance.videoCutscene);
+						PlayState.instance.videoCutscene.destroy();
+					}
+					PlayState.instance.videoCutscene = PlayState.instance.startVideo(videoFile, forMidSong, canSkip, shouldLoop, playOnLoad);
+				}
+				else
+					PlayState.instance.startVideo(videoFile, forMidSong, canSkip, shouldLoop, playOnLoad);
 				return true;
 			} else {
 				luaTrace('startVideo: Video file not found: ' + videoFile, false, false, FlxColor.RED);

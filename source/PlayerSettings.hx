@@ -148,6 +148,10 @@ class PlayerSettings
 			player2.controls.addDefaultGamepad(1);
 		}
 
+		// Psych 1.0.4 compatibility: Controls.instance is the global Controls that
+		// objects.VideoSprite reads (`Controls.instance.pressed('accept')`).
+		Controls.instance = player1.controls;
+
 		// DeviceManager.init();
 	}
 
@@ -156,5 +160,6 @@ class PlayerSettings
 		player1 = null;
 		player2 = null;
 		numPlayers = 0;
+		Controls.instance = null;
 	}
 }
