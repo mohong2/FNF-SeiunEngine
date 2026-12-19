@@ -3946,10 +3946,15 @@ class PlayState extends MusicBeatState
 	var songTime:Float = 0;
 	var songStartTicks:Int = -1;
 
+	/** The instrumental Sound that prebufferSongAudio() handed to FlxG.sound.music. */
+	var _prebufferedInst:Sound = null;
+
 	/** Prepare song channels during loading, then pause through FlxSound. */
 	function prebufferSongAudio():Void
 	{
-		FlxG.sound.playMusic(Paths.inst(PlayState.SONG.song), 0, false);
+		var inst:Sound = Paths.inst(PlayState.SONG.song);
+		_prebufferedInst = inst;
+		FlxG.sound.playMusic(inst, 0, false);
 		for (snd in [FlxG.sound.music, vocals, vocalsPlayer, opponentVocals])
 		{
 			if (snd == null || !snd.exists) continue;
@@ -3959,6 +3964,25 @@ class PlayState extends MusicBeatState
 			snd.pause();
 			snd.time = 0;
 		}
+	}
+
+	/**
+	 * Whether FlxG.sound.music is still the instrumental prepared by prebufferSongAudio().
+	 *
+	 * The week 7 tank cutscenes (CutsceneHandler.music = 'DISTORTO') and the week 6 dialogue
+	 * music (Lunchbox / LunchboxScary) call FlxG.sound.playMusic() on the same shared
+	 * FlxSound and replace its sound. Stock 0.6.3 startSong() unconditionally calls
+	 * playMusic(Paths.inst(...)) again, which restores the instrumental. This fork's
+	 * pre-buffer path only seeks and replays whatever FlxG.sound.music currently holds,
+	 * so without this check the cutscene track becomes the song: songLength comes from
+	 * DISTORTO's 21.75 seconds and the song ends early.
+	 */
+	function hasPrebufferedInst():Bool
+	{
+		if (FlxG.sound.music == null || _prebufferedInst == null) return false;
+		@:privateAccess
+		var current:Sound = FlxG.sound.music._sound;
+		return current == _prebufferedInst;
 	}
 
 	/** Start a prepared channel at zero through the shared player state. */
@@ -4037,6 +4061,14 @@ class PlayState extends MusicBeatState
 		lastReportedPlayheadPosition = 0;
 
 		SeiunMenuState.markMenuMusicStopped();
+		if (!hasPrebufferedInst())
+		{
+			// A cutscene or dialogue track took over FlxG.sound.music after
+			// prebufferSongAudio(). Stock 0.6.3 startSong() re-plays Paths.inst(...)
+			// unconditionally, which is what restores it there; redo the pre-buffer so
+			// resumeSongAudio() seeks the song's own instrumental instead.
+			prebufferSongAudio();
+		}
 		resumeSongAudio();
 		if (FlxG.sound.music != null)
 		{
@@ -10898,7 +10930,7 @@ if (CompatEngine.isModern() && hasActiveScripts()) {
 		// 顺序上仍然先 onStepHit 再 onBeatHit, 参数仍然是 [curStep])。
 		dispatchGlobalHscript('onStepHit', Scripts.fill1(Scripts.get(1), curStep));
 		super.stepHit();
-		if (!startingSong && FlxG.sound.music != null
+		if (!startingSong && !musicEnded && FlxG.sound.music != null
 			&& (Math.abs(FlxG.sound.music.time - (Conductor.songPosition - Conductor.offset)) > (20 * playbackRate)
 			|| (SONG.needsVoices && Math.abs(vocals.time - (Conductor.songPosition - Conductor.offset)) > (20 * playbackRate))))
 		{
