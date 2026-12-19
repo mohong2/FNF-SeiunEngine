@@ -6584,7 +6584,7 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 						showOutput('newchartEditor_error_autosave_not_found', true);
 						#end
 					});
-					btn.cameras = tab_group.cameras; 
+					btn.cameras = state.cameras;
 					btn.screenCenter(X);
 					state.add(btn);
 				}
@@ -6649,7 +6649,7 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 								btn.normalStyle.textColor = FlxColor.WHITE;
 								btn.screenCenter(X);
 								btn.x -= 125;
-								btn.cameras = tab_group.cameras; 
+								btn.cameras = state.cameras;
 								state.add(btn);
 								
 								var btn:PsychUIButton = new PsychUIButton(0, btnY, 'newchartEditor_add', function()
@@ -6662,13 +6662,13 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 									showOutput('newchartEditor_events_added_success');
 								});
 								btn.screenCenter(X);
-								btn.cameras = tab_group.cameras; 
+								btn.cameras = state.cameras;
 								state.add(btn);
 						
 								var btn:PsychUIButton = new PsychUIButton(0, btnY, 'newchartEditor_cancel', state.close);
 								btn.screenCenter(X);
 								btn.x += 125;
-								btn.cameras = tab_group.cameras; 
+								btn.cameras = state.cameras;
 								state.add(btn);
 							}
 						));
@@ -6899,11 +6899,11 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 						});
 						btn.normalStyle.bgColor = FlxColor.GREEN;
 						btn.normalStyle.textColor = FlxColor.WHITE;
-						btn.cameras = tab_group.cameras; 
+						btn.cameras = state.cameras;
 						state.add(btn);
 						
 						var btn:PsychUIButton = new PsychUIButton(btnX + 100, btnY, 'newchartEditor_cancel', state.close);
-						btn.cameras = tab_group.cameras; 
+						btn.cameras = state.cameras;
 						state.add(btn);
 						
 						var textX = FlxG.width/2 - 180;
@@ -7427,13 +7427,13 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 						state.close();
 					});
 
-					btn.cameras = tab_group.cameras; 
+					btn.cameras = state.cameras;
 					btn.screenCenter(X);
 					btn.x -= 60;
 					state.add(btn);
 
 					var btn:PsychUIButton = new PsychUIButton(0, btn.y, 'newchartEditor_cancel', state.close);
-					btn.cameras = tab_group.cameras; 
+					btn.cameras = state.cameras;
 					btn.screenCenter(X);
 					btn.x += 60;
 					state.add(btn);
@@ -7460,32 +7460,32 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 					var btn:PsychUIButton = new PsychUIButton(0, btnY, 'newchartEditor_light', changeTheme.bind(LIGHT));
 					btn.screenCenter(X);
 					btn.x -= 180;
-					btn.cameras = tab_group.cameras; 
+					btn.cameras = state.cameras;
 					state.add(btn);
 			
 					var btn:PsychUIButton = new PsychUIButton(0, btnY, 'newchartEditor_dark', changeTheme.bind(DARK));
 					btn.screenCenter(X);
 					btn.x -= 60;
-					btn.cameras = tab_group.cameras; 
+					btn.cameras = state.cameras;
 					state.add(btn);
 					
 					var btn:PsychUIButton = new PsychUIButton(0, btnY, 'newchartEditor_default', changeTheme.bind(DEFAULT));
 					btn.screenCenter(X);
-					btn.cameras = tab_group.cameras; 
+					btn.cameras = state.cameras;
 					btn.x += 60;
 					state.add(btn);
 			
 					var btn:PsychUIButton = new PsychUIButton(0, btnY, 'newchartEditor_vslice', changeTheme.bind(VSLICE));
 					btn.screenCenter(X);
 					btn.x += 180;
-					btn.cameras = tab_group.cameras; 
+					btn.cameras = state.cameras;
 					state.add(btn);
 
 					btnY += 60;
 					var btn:PsychUIButton = new PsychUIButton(0, btnY, 'newchartEditor_custom', changeTheme.bind(CUSTOM));
 					btn.screenCenter(X);
 					btn.x -= 180;
-					btn.cameras = tab_group.cameras; 
+					btn.cameras = state.cameras;
 					state.add(btn);
 
 					var customBgC:String = '303030';

@@ -688,6 +688,45 @@ class Song
 		return songJson;
 	}
 
+	/**
+	 * Loads the legacy sidecar `events.json` (0.6.3 layout) for a song and returns its event
+	 * array. Returns null when the file is missing or unreadable, so callers can just ignore it.
+	 */
+	public static function loadEventsJson(songName:String):Array<Dynamic>
+	{
+		var formattedSong:String = Paths.formatToSongPath(songName);
+		var file:String = Paths.json(formattedSong + '/events');
+		#if MODS_ALLOWED
+		if (!FileSystem.exists(Paths.modsJson(formattedSong + '/events')) && !FileSystem.exists(file)) return null;
+		#else
+		if (!Assets.exists(file)) return null;
+		#end
+
+		try
+		{
+			var loaded:SwagSong = loadFromJson('events', formattedSong);
+			return (loaded != null) ? loaded.events : null;
+		}
+		catch (e:Dynamic)
+		{
+			trace('Failed to load events.json for $formattedSong: $e');
+			return null;
+		}
+	}
+
+	/**
+	 * Stable identity of one sub-event (time + name + value1 + value2) used to merge the same
+	 * event coming from both the chart and its events.json without creating duplicates.
+	 */
+	public static function eventSubKey(time:Dynamic, sub:Dynamic):String
+	{
+		if (sub == null) return null;
+		var name:String = (sub.length > 0) ? Std.string(sub[0]) : '';
+		var value1:String = (sub.length > 1 && sub[1] != null) ? Std.string(sub[1]) : '';
+		var value2:String = (sub.length > 2 && sub[2] != null) ? Std.string(sub[2]) : '';
+		return Std.string(time) + '|' + name + '|' + value1 + '|' + value2;
+	}
+
 	static var _lastPath:String;
 
 	public static function getChart(jsonInput:String, ?folder:String):SwagSong
@@ -903,7 +942,7 @@ class Song
 	public static function stripRuntimeFields(songObj:Dynamic):Void
 	{
 		if (songObj == null) return;
-		for (field in ['__seiunToken', '__seiunStream', '__seiunReload', '__seiunDomReleased', '__seiunOrigFormat'])
+		for (field in ['__seiunToken', '__seiunStream', '__seiunReload', '__seiunDomReleased', '__seiunOrigFormat', '__seiunEventsMerged'])
 			if (Reflect.hasField(songObj, field)) Reflect.deleteField(songObj, field);
 	}
 

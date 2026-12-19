@@ -4341,12 +4341,14 @@ class PlayState extends MusicBeatState
 				+ '); folding to screen-distinguishable representatives (chart-budget fallback, see PlayState.MAX_CHART_NOTES)');
 		}
 
-		// Load event notes from events.json
+		// Load event notes from events.json (the chart editor may already have merged them into
+		// SONG.events and marked the chart with __seiunEventsMerged; don't fire everything twice).
+		var eventsFileMerged:Bool = Reflect.field(songData, '__seiunEventsMerged') == true;
 		var file:String = Paths.json(songName + '/events');
 		#if MODS_ALLOWED
-		if (FileSystem.exists(Paths.modsJson(songName + '/events')) || FileSystem.exists(file)) {
+		if (!eventsFileMerged && (FileSystem.exists(Paths.modsJson(songName + '/events')) || FileSystem.exists(file))) {
 		#else
-		if (OpenFlAssets.exists(file)) {
+		if (!eventsFileMerged && OpenFlAssets.exists(file)) {
 		#end
 			var loadedEvents:SwagSong = Song.loadFromJson('events', songName);
 			var eventsData:Array<Dynamic> = (loadedEvents != null) ? loadedEvents.events : null;
@@ -6450,6 +6452,8 @@ class PlayState extends MusicBeatState
 		persistentUpdate = false;
 		paused = true;
 		cancelMusicFadeTween();
+		// 0.6.3 的 events.json 只在运行时单独读取; 从游戏内进入编辑器前先把它并入 SONG.events。
+		autoLoadEventsForEditor();
         if(ClientPrefs.data.newchartingstate)
             MusicBeatState.switchState(new editors.NewChartingState());
                         else
@@ -6459,6 +6463,51 @@ class PlayState extends MusicBeatState
 		#if desktop
 		DiscordClient.changePresence("Chart Editor", null, null, true);
 		#end
+	}
+
+	/**
+	 * 把歌曲目录下的 events.json 自动并入 SONG.events, 供刚打开的谱面编辑器直接显示。
+	 *
+	 * PlayState.generateSong 会把 events.json 单独读进 eventNotes, 却从不写回 SONG.events,
+	 * 所以从游戏内按 7 进入编辑器时事件列是空的。这里按运行时相同的查找规则读一遍,
+	 * 并按「时间 + 事件名 + value1 + value2」去重后合并 (谱面内嵌事件照常保留)。
+	 * 合并后的 SONG 打上 __seiunEventsMerged 标记, 下一次 playtest 的 generateSong 不再
+	 * 重复读同一份 events.json, 避免事件触发两次。
+	 */
+	function autoLoadEventsForEditor():Void
+	{
+		if (SONG == null || Reflect.field(SONG, '__seiunEventsMerged') == true) return;
+
+		var loadedEvents:Array<Dynamic> = Song.loadEventsJson(Paths.formatToSongPath(SONG.song));
+		if (loadedEvents == null || loadedEvents.length < 1) return;
+
+		if (SONG.events == null) SONG.events = [];
+		var existing:Map<String, Bool> = new Map();
+		for (event in SONG.events)
+		{
+			if (event == null || event[1] == null) continue;
+			var subs:Array<Dynamic> = cast event[1];
+			for (j in 0...subs.length)
+			{
+				var sub:Dynamic = subs[j];
+				if (sub != null) existing.set(Song.eventSubKey(event[0], sub), true);
+			}
+		}
+
+		for (event in loadedEvents)
+		{
+			if (event == null || event[1] == null) continue;
+			var newSubs:Array<Dynamic> = [];
+			var subs:Array<Dynamic> = cast event[1];
+			for (k in 0...subs.length)
+			{
+				var sub:Dynamic = subs[k];
+				if (sub == null || existing.exists(Song.eventSubKey(event[0], sub))) continue;
+				newSubs.push(sub);
+			}
+			if (newSubs.length > 0) SONG.events.push([event[0], newSubs]);
+		}
+		Reflect.setField(SONG, '__seiunEventsMerged', true);
 	}
 
 	public var isDead:Bool = false; //Don't mess with this on Lua!!!
