@@ -85,7 +85,9 @@ class Main {
 		var files:Array<Array<String>> = [
 			['FlxElement.hx', 'flxanimate/animate/FlxElement.hx'],
 			['MacroAnimationData.hx', 'flxanimate/data/MacroAnimationData.hx'],
-			['FlxAnimateFrames.hx', 'flxanimate/frames/FlxAnimateFrames.hx']
+			['FlxAnimateFrames.hx', 'flxanimate/frames/FlxAnimateFrames.hx'],
+			['FlxLayer.hx', 'flxanimate/animate/FlxLayer.hx'],
+			['SymbolParameters.hx', 'flxanimate/animate/SymbolParameters.hx']
 		];
 		for (pair in files)
 		{

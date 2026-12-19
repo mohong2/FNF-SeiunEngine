@@ -30,6 +30,8 @@ if not exist "%FLX_DIR%" goto :no_flxanimate
 copy /Y setup\flxanimate_haxe425_patch\FlxElement.hx "%FLX_DIR%\flxanimate\animate\FlxElement.hx" >nul
 copy /Y setup\flxanimate_haxe425_patch\MacroAnimationData.hx "%FLX_DIR%\flxanimate\data\MacroAnimationData.hx" >nul
 copy /Y setup\flxanimate_haxe425_patch\FlxAnimateFrames.hx "%FLX_DIR%\flxanimate\frames\FlxAnimateFrames.hx" >nul
+copy /Y setup\flxanimate_haxe425_patch\FlxLayer.hx "%FLX_DIR%\flxanimate\animate\FlxLayer.hx" >nul
+copy /Y setup\flxanimate_haxe425_patch\SymbolParameters.hx "%FLX_DIR%\flxanimate\animate\SymbolParameters.hx" >nul
 
 echo flxanimate 4.0.0 installed and patched.
 exit /b 0
