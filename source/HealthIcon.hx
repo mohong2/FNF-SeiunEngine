@@ -1,7 +1,6 @@
 package;
 
 import openfl.utils.Assets as OpenFlAssets;
-import flixel.graphics.frames.FlxTileFrames; // needed by the ONLINE_ALLOWED `loadIcon` below
 
 using StringTools;
 
@@ -37,6 +36,48 @@ class HealthIcon extends FlxSprite
 	}
 
 	private var iconOffsets:Array<Float> = [0, 0, 0];
+
+	/**
+	 * Measures the image first, then loads it with the frame grid derived from its shape.
+	 * Handles any square single icon (150x150, 151x151, ...), horizontal strips with any
+	 * frame count, and vertically stacked icons. Classic frames stay centered on 150x150.
+	 */
+	private function loadIconGraphic(asset:flixel.system.FlxAssets.FlxGraphicAsset):Void {
+		loadGraphic(asset);
+		var imgWidth:Int = Math.floor(width);
+		var imgHeight:Int = Math.floor(height);
+
+		var cols:Int = 1;
+		var rows:Int = 1;
+		if (imgWidth > imgHeight)
+			cols = Math.round(imgWidth / imgHeight);
+		else if (imgHeight > imgWidth)
+			rows = Math.round(imgHeight / imgWidth);
+		if (cols < 1) cols = 1;
+		if (rows < 1) rows = 1;
+
+		var frameWidth:Int = Math.floor(imgWidth / cols);
+		var frameHeight:Int = Math.floor(imgHeight / rows);
+		loadGraphic(asset, true, frameWidth, frameHeight);
+		frameCount = frames.frames.length;
+
+		iconOffsets[0] = (frameWidth - 150) / 2;
+		iconOffsets[1] = (frameHeight - 150) / 2;
+		iconOffsets[2] = 0;
+
+		updateHitbox();
+	}
+
+	/**
+	 * PlayState addresses frames 0/1/2 (idle/losing/winning) directly, so sheets with
+	 * fewer than 3 frames are padded, while 3+ frame sheets expose every frame.
+	 */
+	private static function getAnimationFrames(count:Int):Array<Int> {
+		if (count <= 1) return [0, 0, 0];
+		if (count == 2) return [0, 1, 0];
+		return [for (i in 0...count) i];
+	}
+
 	public function changeIcon(char:String) {
 		if(this.char != char) {
 			var name:String = 'icons/' + char;
@@ -44,39 +85,8 @@ class HealthIcon extends FlxSprite
 			if(!Paths.fileExists('images/' + name + '.png', IMAGE)) name = 'icons/icon-face'; //Prevents crash from missing icon
 			var file:Dynamic = Paths.image(name);
 
-			loadGraphic(file);
-			var imgWidth:Int = Math.floor(width);
-			var imgHeight:Int = Math.floor(height);
-			
-			frameCount = Math.round(imgWidth / imgHeight);
-			
-			if (frameCount < 2) frameCount = 2;
-			if (frameCount > 3) frameCount = 3;
-			
-			var frameWidth:Int = Math.round(imgWidth / frameCount);
-			
-			loadGraphic(file, true, frameWidth, imgHeight);
-			
-			var offsetX:Float = (frameWidth - 150) / 2;
-			var offsetY:Float = (imgHeight - 150) / 2;
-			
-			for (i in 0...iconOffsets.length) {
-				iconOffsets[i] = 0;
-			}
-			iconOffsets[0] = offsetX;
-			iconOffsets[1] = offsetY;
-			if (frameCount == 3) {
-				iconOffsets[2] = 0; 
-			}
-			
-			updateHitbox();
-
-
-			if (frameCount == 3) {
-				animation.add(char, [0, 1, 2], 0, false, isPlayer);
-			} else {
-				animation.add(char, [0, 1, 0], 0, false, isPlayer);
-			}
+			loadIconGraphic(file);
+			animation.add(char, getAnimationFrames(frameCount), 0, false, isPlayer);
 			animation.play(char);
 			pixelPerfectPosition = isPlayer;
 			drawFrame(true);
@@ -110,9 +120,8 @@ class HealthIcon extends FlxSprite
 	// untouched.
 	//
 	// Implementation notes:
-	//   * `loadIcon` uses `final tileFrames:FlxTileFrames = cast frames;` + `tileFrames.tileSize`,
-	//     both present in the pinned flixel 4.11.0
-	//     (.haxelib/flixel/git/flixel/graphics/frames/FlxTileFrames.hx:33).
+	//   * `loadIcon` shares `loadIconGraphic` with `changeIcon`, so online icons get the
+	//     same flexible frame detection (single 150x150, 2/3/4+ strips, vertical stacks).
 	//   * `findIconPath` returns the bare icon key and uses the engine's existing `Paths.fileExists`
 	//     call (identical to what `changeIcon` above already does).
 	// -------------------------------------------------------------------------
@@ -143,21 +152,10 @@ class HealthIcon extends FlxSprite
 		return name;
 	}
 
-	/** Loads a graphic and re-derives the per-icon offsets. */
+	/** Loads a graphic and re-derives the frame layout and per-icon offsets. */
 	public function loadIcon(asset:flixel.system.FlxAssets.FlxGraphicAsset) {
-		loadGraphic(asset, true);
-
-		final tileFrames:FlxTileFrames = cast frames;
-		if (tileFrames == null || tileFrames.tileSize == null)
-			return;
-
-		var iSize:Float = Math.round(tileFrames.parent.width / tileFrames.parent.height);
-		tileFrames.tileSize.set(Math.floor(tileFrames.parent.width / iSize), Math.floor(tileFrames.parent.height));
-		iconOffsets[0] = (width - 150) / iSize;
-		iconOffsets[1] = (height - 150) / iSize;
-		updateHitbox();
-
-		animation.add(char, [for (i in 0...frames.frames.length) i], 0, false, isPlayer);
+		loadIconGraphic(asset);
+		animation.add(char, getAnimationFrames(frameCount), 0, false, isPlayer);
 	}
 	#end
 }

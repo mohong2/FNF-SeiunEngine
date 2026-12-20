@@ -862,7 +862,7 @@ class FreeplayState extends SeiunMenuState
 		icon.setPosition(row.x + row.width + 12, row.y - 30);
 		// A recycled icon may still carry the previous selection's scale/face.
 		icon.scale.set(1, 1);
-		if (icon.frameCount == 3 && icon.animation != null && icon.animation.curAnim != null)
+		if (icon.frameCount >= 3 && icon.animation != null && icon.animation.curAnim != null)
 			icon.animation.curAnim.curFrame = 0;
 		icon.alpha = (index == curSelected) ? 1 : 0.6;
 		icon.visible = true;
@@ -1618,8 +1618,8 @@ class FreeplayState extends SeiunMenuState
 			icon.scale.set(selected ? 1.2 : 0.85, selected ? 1.2 : 0.85);
 
 		icon.alpha = selected ? 1 : 0.6;
-		// Icon highlight + losing/winning face (health icons with 3 frames)
-		if (icon.frameCount == 3 && icon.animation != null && icon.animation.curAnim != null)
+		// Icon highlight + losing/winning face (health icons with 3+ frames)
+		if (icon.frameCount >= 3 && icon.animation != null && icon.animation.curAnim != null)
 			icon.animation.curAnim.curFrame = selected ? 2 : 0;
 	}
 
