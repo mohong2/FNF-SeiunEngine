@@ -52,6 +52,7 @@ import flixel.input.keyboard.FlxKey;
 import Note.EventNote;
 import Note.PreloadedChartNote;
 import Note.NoteTypeRegistry;
+import ChartPack.ChartPackData;
 import TurboDensity;
 import openfl.events.KeyboardEvent;
 import flixel.effects.particles.FlxEmitter;
@@ -658,6 +659,12 @@ class PlayState extends MusicBeatState
 	var _scoreWordWrapOff:Bool = false;
 	var _botplayCompact:Bool = false;
 	var _scoreTextLen:Int = -1;
+	/** Opponent hits change the Botplay Notes line but don't go through updateScore(); flush once per frame. */
+	var _botplayScoreDirty:Bool = false;
+	/** 本 PlayState 生成所用的 SONG；只有它仍等于 SONG 时才在 destroy 里释放。 */
+	var _chartSongForCleanup:Dynamic = null;
+	/** 去谱面编辑器时 SONG 还要继续用，保留它的 notes。 */
+	var _toChartEditor:Bool = false;
 
 	public static var changedDifficulty:Bool = false;
 	public static var chartingMode:Bool = false;
@@ -3819,6 +3826,7 @@ class PlayState extends MusicBeatState
 	 */
 	function applyScoreText():Void
 	{
+		_botplayScoreDirty = false;
 		if (!cpuControlled)
 		{
 			scoreTxt.text = buildScoreText();
@@ -4534,11 +4542,18 @@ class PlayState extends MusicBeatState
 			&& (turboModeActive || (chartStreamInfo.noteCount != null && chartStreamInfo.noteCount > MAX_CHART_NOTES)))
 		{
 			var nativeRanges:Dynamic = Reflect.field(chartStreamInfo, 'nativeRanges');
-			if (nativeRanges != null && ChartNative.available() && !hasChangeManiaEvent(songData.events))
+			var packedStream:Bool = chartStreamInfo.packed == true;
+			if ((packedStream || nativeRanges != null) && ChartNative.available() && !hasChangeManiaEvent(songData.events))
 			{
-				var flatStart:Array<Float> = cast Reflect.field(nativeRanges, 'start');
-				var flatLen:Array<Int> = cast Reflect.field(nativeRanges, 'len');
-				var flatPart:Array<Int> = cast Reflect.field(nativeRanges, 'part');
+				var flatStart:Array<Float> = null;
+				var flatLen:Array<Int> = null;
+				var flatPart:Array<Int> = null;
+				if (!packedStream)
+				{
+					flatStart = cast Reflect.field(nativeRanges, 'start');
+					flatLen = cast Reflect.field(nativeRanges, 'len');
+					flatPart = cast Reflect.field(nativeRanges, 'part');
+				}
 				// Per-section scalars the fold needs. The skeleton owns them; this is one cheap pass over
 				// ~386k section objects, not over the chart bytes.
 				var secCount:Int = (noteData != null) ? noteData.length : 0;
@@ -4576,7 +4591,13 @@ class PlayState extends MusicBeatState
 				};
 				try
 				{
-					nativeFold = ChartNative.foldParts(chartPaths, flatStart, flatLen, flatPart, secFlags, secBpm, foldOpts);
+					if (packedStream)
+					{
+						var packMeta:ChartNative.NativePackFoldMeta = buildPackFoldMeta(chartPaths, typeNameTable);
+						if (packMeta != null) nativeFold = ChartNative.foldPacks(chartPaths, packMeta, secFlags, secBpm, foldOpts);
+					}
+					else
+						nativeFold = ChartNative.foldParts(chartPaths, flatStart, flatLen, flatPart, secFlags, secBpm, foldOpts);
 				}
 				catch (e:Dynamic)
 				{
@@ -4972,7 +4993,7 @@ class PlayState extends MusicBeatState
 			if (packed.length > 0)
 				lastChartNoteTime = packed.strumTimeAt(packed.length - 1);
 		}
-		else if (turboModeActive && !cacheHit)
+		else if (turboModeActive && !cacheHit && nativeFold == null)
 		{
 			_turboRawTapCount = preloadedNotes.length;
 			preloadedNotes = TurboDensity.collapseGhostNotes(preloadedNotes, Note.ammo[mania], 1.0, songSpeed, mania);
@@ -5106,6 +5127,11 @@ class PlayState extends MusicBeatState
 			chartStream = null;
 		}
 
+		// 本局音符已全部生成：流式谱面的 range 表和 ChartPack 解压缓存不再有用，先释放。
+		// SONG 被标成 DOM-released，下次 generateSong()（重试/设置页返回）按 __seiunReload 读盘重建。
+		Song.releaseStreamInfo(songData);
+		ChartPack.clearCache();
+
 		// One line per chart load that says where the notes went (the phase timers at the top of
 		// generateSong). parse+build is the section parse plus one PreloadedChartNote per surviving
 		// note; when 'folded=true' the merged notes are decided from raw fields and never allocated.
@@ -5116,7 +5142,8 @@ class PlayState extends MusicBeatState
 			+ ' total=' + FlxMath.roundDecimal(haxe.Timer.stamp() - __t0, 3) + 's'
 			// Int64.toStr: this value has to print exactly, and Std.int would truncate above 2^31.
 			+ ' notesFed=' + haxe.Int64.toStr(cacheHit ? _turboRawTapCount
-				: (collapser != null ? collapser.fedCount : unspawnNotes.length))
+				: (collapser != null ? collapser.fedCount
+					: (nativeFold != null ? haxe.Int64.fromFloat(nativeFold.fedCount) : unspawnNotes.length)))
 			+ ' representatives=' + unspawnNotes.length
 			+ ' folded=' + (cacheHit ? cachedNotes.folded : (collapser != null || nativeFold != null))
 			+ ' prefetch=' + __usedPrefetch
@@ -5160,6 +5187,7 @@ class PlayState extends MusicBeatState
 		preloadedNotes = null;
 
 		generatedMusic = true;
+		_chartSongForCleanup = SONG;
 	}
 
 	// ─────────────────────────────────────────────────────────────
@@ -5239,6 +5267,54 @@ class PlayState extends MusicBeatState
 		return out;
 	}
 
+	/**
+	 * Flattened chartpack metadata for ChartNative.foldPacks(). ChartPack.load() here is metadata-only
+	 * after the lazy change: the group streams are inflated by the native consumer one part at a time.
+	 * Type table entries are normalised here exactly like the Haxe streaming loop resolves them.
+	 */
+	static function buildPackFoldMeta(paths:Array<String>, typeNames:Array<String>):ChartNative.NativePackFoldMeta
+	{
+		if (paths == null || paths.length == 0) return null;
+		var meta:ChartNative.NativePackFoldMeta = {
+			packSecOffsets: [0],
+			secGroups: [],
+			packBases: [],
+			packFloatMode: [],
+			susOffsets: [0],
+			susValues: [],
+			typeOffsets: [0],
+			typeValues: []
+		};
+		for (p in paths)
+		{
+			if (!ChartPack.isPack(p)) return null;
+			var data:ChartPackData = null;
+			try data = ChartPack.load(p) catch (e:Dynamic) return null;
+			if (data == null) return null;
+			for (g in data.sectionGroups) meta.secGroups.push(g);
+			meta.packSecOffsets.push(meta.secGroups.length);
+			meta.packBases.push(data.base);
+			meta.packFloatMode.push(data.timeMode == 'float' ? 1 : 0);
+			for (s in data.sustains) meta.susValues.push(Std.parseFloat(Std.string(s)));
+			meta.susOffsets.push(meta.susValues.length);
+			for (ty in data.types)
+			{
+				var value:String = '';
+				if (ty != null && ty.kind != 0)
+				{
+					if (ty.kind == 1) value = Std.string(ty.value);
+					else
+					{
+						var idx:Int = Std.int(ty.value);
+						if (idx >= 0 && idx < typeNames.length) value = typeNames[idx];
+					}
+				}
+				meta.typeValues.push(value);
+			}
+			meta.typeOffsets.push(meta.typeValues.length);
+		}
+		return meta.secGroups.length > 0 ? meta : null;
+	}
 	/** Whether the chart-level events change the key count mid-song (the native fold assumes one mania). */
 	static function hasChangeManiaEvent(events:Array<Dynamic>):Bool
 	{
@@ -6456,6 +6532,11 @@ class PlayState extends MusicBeatState
 
 
 		// One sweep for the three globals (same instant, same per-script order).
+		if (_botplayScoreDirty)
+		{
+			_botplayScoreDirty = false;
+			applyScoreText();
+		}
 		setOnScripts3('cameraX', camFollowPos.x, 'cameraY', camFollowPos.y, 'botPlay', cpuControlled);
 
 		callOnScripts('onUpdatePost', Scripts.fill1(Scripts.get(1), elapsed));
@@ -6529,6 +6610,7 @@ class PlayState extends MusicBeatState
 
 	public function openChartEditor()
 	{
+		_toChartEditor = true;
 		persistentUpdate = false;
 		paused = true;
 		cancelMusicFadeTween();
@@ -7529,9 +7611,10 @@ class PlayState extends MusicBeatState
 		//tryna do MS based judgment due to popular demand
 
 
-		totalNotesHit += daRating.ratingMod;
+		var weight:Int = noteDensityWeight(note);
+		totalNotesHit += daRating.ratingMod * weight;
 		note.ratingMod = daRating.ratingMod;
-		if(!note.ratingDisabled) daRating.increase();
+		if(!note.ratingDisabled) daRating.increase(weight);
 		// 模组读到的判定名按三个 Psych 版本共有的词汇表给 (marvelous → sick):
 		// 它们的 Rating 表里没有 'marvelous', 按名字映射判定的模组会漏掉全部超完美命中。
 		// 引擎自己的 HUD / 结算 / 计分 / 在线 / 回放用 ratingRaw 里的真实判定名。
@@ -7549,7 +7632,7 @@ class PlayState extends MusicBeatState
 		 if(!cpuControlled) songScore += score;
 		 if(!note.ratingDisabled)
 		 {
-			 songHits++;
+			 songHits += weight;
 		 }
 		}
 		#if ONLINE_ALLOWED
@@ -7564,7 +7647,7 @@ class PlayState extends MusicBeatState
 		}
 		#end
 		if(!note.ratingDisabled) {
-			totalPlayed++;
+			totalPlayed += weight;
 			RecalculateRating(false);
 		}
 
@@ -8955,6 +9038,7 @@ class PlayState extends MusicBeatState
 	}
 
 	function noteMiss(daNote:Note):Void { //You didn't hit the key and let it go offscreen, also used by Hurt Notes
+		var missWeight:Int = noteDensityWeight(daNote);
 			//Dupe note remove
 		if (guitarHeroSustains) {
 			if (daNote.parent == null) {
@@ -9002,9 +9086,9 @@ class PlayState extends MusicBeatState
 			});
 			combo = 0;
 			if (playOpponent)
-				health += daNote.missHealth * healthLoss;
+				health += daNote.missHealth * healthLoss * missWeight;
 			else
-				health -= daNote.missHealth * healthLoss;
+				health -= daNote.missHealth * healthLoss * missWeight;
 			if (msReadoutVisible())
 			{
 				msTxtKade.color = 0xFF0000;
@@ -9027,7 +9111,7 @@ class PlayState extends MusicBeatState
 			}
 		//For testing purposes
 		//trace(daNote.missHealth);
-		songMisses++;
+		songMisses += missWeight;
 		if (!replayMode && replayExam != null)
 			replayExam.recordJudgment(daNote.strumTime, daNote.noteData, 0, 'miss', daNote.isSustainNote);
 
@@ -9045,7 +9129,7 @@ class PlayState extends MusicBeatState
 		online.GameClient.send("noteMiss", [daNote.strumTime, daNote.noteData, daNote.isSustainNote]);
 		#end
 
-		totalPlayed++;
+		totalPlayed += missWeight;
 		RecalculateRating(true);
 
 		var char:Character = playOpponent ? dad : boyfriend;
@@ -9243,7 +9327,7 @@ if (CompatEngine.isModern() && hasActiveScripts()) {
 		// Called for every tap, not only under Turbo: the same entry feeds the score text's
 		// opponent-side note count; the combo/popup part inside stays Turbo-only.
 		if (!note.isSustainNote)
-			addOpponentHit(1);
+			addOpponentHit(noteDensityWeight(note));
 		if (!note.isSustainNote)
 			recycleNote(note);
 		if (!ClientPrefs.data.opponentfe) {
@@ -10058,6 +10142,7 @@ if (CompatEngine.isModern() && hasActiveScripts()) {
 		// Opponent-side readout (botplay/Turbo score text); display-only, no score/judgement/rating counter.
 		opCombo += den;
 		_opHitCount += den;
+		if (cpuControlled) _botplayScoreDirty = true;
 		if (!turboModeActive) return;
 		combo += den;
 		if (combo > maxcombo) maxcombo = combo;
@@ -10485,6 +10570,13 @@ function playHitsound():Void
 	}
 }
 
+/** noteDensity 是折叠代表点所带的原始 note 数（未折叠恒为 1）；逐 note 路径按它加权。 */
+inline function noteDensityWeight(note:Note):Int
+{
+	if (note == null) return 1;
+	return Std.int(Math.max(1, Math.round(note.noteDensity)));
+}
+
 function goodNoteHit(note:Note, ?time:Float = -999999):Void
 {
 #if ONLINE_ALLOWED
@@ -10507,9 +10599,10 @@ if (note.isSustainNote) {
 sustainNotescore += 10;
 }
  var rating:String = 'sick';
+ var hitWeight:Int = noteDensityWeight(note);
 
 if (!note.isSustainNote && !(note.ignoreNote || note.hitCausesMiss))  {
-notehitlol++;
+notehitlol += hitWeight;
 if (!cpuControlled) {
 	// During replay the recorded high-precision judgement is preferred, reproducing the original score/ms (older replays without judgement data fall back to live judging)
 	var recordedJ = null;
@@ -10636,7 +10729,7 @@ if (CompatEngine.isModern() && hasActiveScripts()) {
 			}
 			if (!note.isSustainNote)
 			{
-				combo += 1;
+				combo += hitWeight;
 				popUpScore(note, time);
 			}
 			if (note.isSustainEnd && /*!ClientPrefs.data.osuTailJudgement && */!cpuControlled && !practiceMode) {
@@ -10656,9 +10749,9 @@ if (CompatEngine.isModern() && hasActiveScripts()) {
 				gainHealth = false;
 			if (gainHealth) {
 				if (playOpponent)
-					health -= note.hitHealth * healthGain;
+					health -= note.hitHealth * healthGain * hitWeight;
 				else
-					health += note.hitHealth * healthGain;
+					health += note.hitHealth * healthGain * hitWeight;
 			}
 
 
@@ -11055,6 +11148,12 @@ if (CompatEngine.isModern() && hasActiveScripts()) {
 		}
 		#end
 
+
+		// 离开本局：若这份 SONG 已归本状态所有且是已释放/流式谱面，清掉它的 per-note 骨架。
+		// 下次 generateSong() 会通过 __seiunReload 重新读盘；编辑器路径继续使用同一份 SONG。
+		if (!_toChartEditor && _chartSongForCleanup == SONG && Song.isDomReleased(SONG))
+			Song.releaseAfterPlay(SONG);
+		ChartPack.clearCache();
 		instance = null;
 
 		super.destroy();

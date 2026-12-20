@@ -733,8 +733,8 @@ class ChartSectionReader
 	var openPart:Int = -1;
 	/** Last failure reason (for the caller to trace); null on success. */
 	public var lastError:String = null;
-	/** Packed parts by path; null when this chart has no .chartpack part. */
-	var packs:Map<String, ChartPackData> = null;
+	/** Packed part whose inflated group stream is currently held open by this reader. */
+	var activePackPath:String = null;
 
 	/**
 	 * `paths` describes the whole chart: a one-file chart just passes a single-element array.
@@ -745,15 +745,9 @@ class ChartSectionReader
 	{
 		this.paths = paths;
 		this.ranges = ranges;
-		if (paths != null)
-		{
-			for (path in paths)
-			{
-				if (!ChartPack.isPack(path)) continue;
-				if (packs == null) packs = new Map();
-				packs.set(path, ChartPack.load(path));
-			}
-		}
+		// Do not chartpack-load here. load() used to inflate every part's group stream up front
+		// (bewilderment: 152 parts -> 57 GB). Packs are opened lazily by readNotes() below and
+		// the previous part's inflated stream is released when the reader moves to the next.
 	}
 
 	/** How many sections this reader can serve (one range per section). */
@@ -883,10 +877,12 @@ class ChartSectionReader
 		var r:ChartSectionRange = ranges[index];
 		if (r == null) return [];
 		// Packed part: range.start is the section index inside that pack.
-		if (packs != null && paths != null && r.part >= 0 && r.part < paths.length)
+		if (paths != null && r.part >= 0 && r.part < paths.length && ChartPack.isPack(paths[r.part]))
 		{
-			var data:ChartPackData = packs.get(paths[r.part]);
-			if (data != null) return data.readNotes(Std.int(r.start));
+			var packPath:String = paths[r.part];
+			if (activePackPath != null && activePackPath != packPath) ChartPack.releaseGroups(activePackPath);
+			activePackPath = packPath;
+			return ChartPack.load(packPath).readNotes(Std.int(r.start));
 		}
 		if (r.len <= 0) return [];
 		if (r.len > MAX_RANGE_BYTES) return null;
@@ -912,6 +908,11 @@ class ChartSectionReader
 	public function close():Void
 	{
 		closeInput();
+		if (activePackPath != null)
+		{
+			ChartPack.releaseGroups(activePackPath);
+			activePackPath = null;
+		}
 	}
 }
 

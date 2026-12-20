@@ -945,6 +945,32 @@ class Song
 			if (Reflect.hasField(songObj, field)) Reflect.deleteField(songObj, field);
 	}
 
+
+	/**
+	 * Streamed charts: after generateSong() consumed every section range, the range index is dead
+	 * for the rest of the play. Drop it now; __seiunDomReleased makes the next generateSong() reload
+	 * the chart through __seiunReload (retry / options round-trip).
+	 */
+	public static function releaseStreamInfo(songObj:Dynamic):Void
+	{
+		if (songObj == null || !Reflect.hasField(songObj, '__seiunStream')) return;
+		Reflect.deleteField(songObj, '__seiunStream');
+		if (Reflect.hasField(songObj, '__seiunReload')) Reflect.setField(songObj, '__seiunDomReleased', true);
+	}
+
+	/**
+	 * Last PlayState is gone: drop the per-note section skeleton (notes[]) and any stream index.
+	 * Called only for a disk-loaded chart marked as DOM-released and no longer owned by a reader,
+	 * with the chart editor excluded. __seiunReload stays so the next generateSong() (retry or
+	 * OptionsState -> Back) can read the chart back.
+	 */
+	public static function releaseAfterPlay(songObj:Dynamic):Void
+	{
+		if (songObj == null) return;
+		if (Reflect.hasField(songObj, '__seiunStream')) Reflect.deleteField(songObj, '__seiunStream');
+		Reflect.setField(songObj, 'notes', []);
+	}
+
 	// ── 大谱面 per-note DOM 释放 / 重载 ─────────────────────────────────────
 	// generateSong() 建完 Note 列表后, notes[].sectionNotes 这份 JSON DOM 对引擎就没用了
 	// (运行时只读 section 级的 bpm / mustHitSection / altAnim / gfSection 等标量)。

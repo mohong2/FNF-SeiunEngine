@@ -54,6 +54,13 @@ class ChartPack
 		cache = new Map();
 	}
 
+	/** Drop one pack's inflated group stream without discarding its (small) metadata. */
+	public static function releaseGroups(path:String):Void
+	{
+		var data:ChartPackData = cache.get(path);
+		if (data != null) data.releaseGroups();
+	}
+
 	/**
 	 * Scan result for a pack part: the skeleton chart and one range per section.  `range.start`
 	 * is the section index (not a byte offset); ChartSectionReader passes it to Data.readNotes().
@@ -62,7 +69,9 @@ class ChartPack
 	{
 		var data:ChartPackData = load(path);
 		if (data == null) throw 'ChartPack: not a pack: ' + path;
-		var chart:Dynamic = Json.parse(data.skeletonJson);
+		var chart:Dynamic = Json.parse(data.ensureSkeleton());
+		// The parsed skeleton is the live chart; the JSON string is just another copy of it.
+		data.releaseSkeleton();
 		var ranges:Array<ChartStream.ChartSectionRange> = [];
 		var count:Int = data.sectionGroups.length;
 		for (i in 0...count)
@@ -99,6 +108,7 @@ class ChartPackData
 	public var timeMode:String = 'tick';
 	public var sustains:Array<String> = [];
 	public var types:Array<Dynamic> = [];
+	var hasHeaderNoteCount:Bool = false;
 
 	public function new(path:String)
 	{
@@ -120,23 +130,75 @@ class ChartPackData
 
 		var skelCompLen:Int = b.getInt32(p); p += 4;
 		var skelRawLen:Int = b.getInt32(p); p += 4;
-		var skelComp:Bytes = b.sub(p, skelCompLen); p += skelCompLen;
+		if (skelCompLen <= 0 || skelRawLen <= 0 || p + skelCompLen > b.length)
+			throw 'ChartPack: bad skeleton lengths in ' + path;
+		skelCompStart = p;
+		skelCompLenSaved = skelCompLen;
+		skelRawLenSaved = skelRawLen;
+		p += skelCompLen;
 		var groupCompLen:Int = b.getInt32(p); p += 4;
 		var groupRawLen:Int = b.getInt32(p); p += 4;
-		var groupComp:Bytes = b.sub(p, groupCompLen); p += groupCompLen;
+		if (groupCompLen <= 0 || groupRawLen <= 0 || p + groupCompLen > b.length)
+			throw 'ChartPack: bad group lengths in ' + path;
+		groupCompStart = p;
+		this.groupCompLen = groupCompLen;
+		this.groupRawLen = groupRawLen;
 
+		// The header's notes counter is the expanded note count (Int64: bewilderment has 12B).
+		// Fall back to counting the stream only for an older pack that omitted it.
+		if (Reflect.hasField(header, 'notes'))
+		{
+			noteCount = Int64.fromFloat(Std.parseFloat(Std.string(header.notes)));
+			hasHeaderNoteCount = true;
+		}
+
+		// Do not inflate the group stream here. Bewilderment's 152 packs inflate to 57 GB; scanning
+		// needs only the skeleton and section counts. ensureGroups() inflates a single pack on
+		// demand, and releaseGroups() drops it again when the reader moves to the next part.
+		header = null;
+	}
+
+	public var skelCompStart:Int = 0;
+	public var skelCompLenSaved:Int = 0;
+	public var skelRawLenSaved:Int = 0;
+	public var groupCompStart:Int = 0;
+	public var groupCompLen:Int = 0;
+	public var groupRawLen:Int = 0;
+
+	/** Inflate the skeleton string. scan() calls this, parses it, then drops it again. */
+	public function ensureSkeleton():String
+	{
+		if (skeletonJson != null) return skeletonJson;
+		var b:Bytes = File.getBytes(path);
+		var skelComp:Bytes = b.sub(skelCompStart, skelCompLenSaved);
 		var skelBytes:Bytes = haxe.zip.Uncompress.run(skelComp);
-		if (skelBytes.length != skelRawLen)
+		if (skelBytes.length != skelRawLenSaved)
 			throw 'ChartPack: skeleton length mismatch in ' + path;
 		// NUL marks where a sectionNotes array used to be.
 		skeletonJson = skelBytes.toString().split(String.fromCharCode(0)).join('[]');
+		return skeletonJson;
+	}
 
-		groupRaw = haxe.zip.Uncompress.run(groupComp);
-		if (groupRaw.length != groupRawLen)
+	/** Drop the inflated skeleton once scan() parsed it (it can be remade from disk). */
+	public function releaseSkeleton():Void
+	{
+		skeletonJson = null;
+	}
+
+	/** Inflate the group stream and index its per-section offsets. Only one pack should be held. */
+	public function ensureGroups():Void
+	{
+		if (groupRaw != null) return;
+		var b:Bytes = File.getBytes(path);
+		var groupComp:Bytes = b.sub(groupCompStart, groupCompLen);
+		var raw:Bytes = haxe.zip.Uncompress.run(groupComp);
+		if (raw.length != groupRawLen)
 			throw 'ChartPack: group stream length mismatch in ' + path;
+		groupRaw = raw;
 
-		// Index every section and total the expanded note count.  Group ticks are relative to the
-		// previous group *inside the section*, so a section can be decoded on its own.
+		// Group ticks are relative to the previous group *inside the section*, so a section can
+		// be decoded on its own once its offset is known.
+		sectionOffsets = [];
 		var cursor:PackCursor = new PackCursor(groupRaw, 0);
 		var total:Int64 = Int64.ofInt(0);
 		for (i in 0...sectionGroups.length)
@@ -154,7 +216,13 @@ class ChartPackData
 				total = total + repeat;
 			}
 		}
-		noteCount = total;
+		if (!hasHeaderNoteCount) noteCount = total;
+	}
+
+	/** Release the large inflated stream; sectionOffsets stays valid and metadata remains cached. */
+	public function releaseGroups():Void
+	{
+		groupRaw = null;
 	}
 
 	/** Groups of section `section`, expanded to one ChartRawNote per distinct key with repeat set. */
@@ -162,6 +230,7 @@ class ChartPackData
 	{
 		var out:Array<ChartStream.ChartRawNote> = [];
 		if (section < 0 || section >= sectionGroups.length) return out;
+		ensureGroups();
 		var cursor:PackCursor = new PackCursor(groupRaw, sectionOffsets[section]);
 		var n:Int = sectionGroups[section];
 		var prevTick:Int = 0;

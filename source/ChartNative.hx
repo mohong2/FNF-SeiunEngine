@@ -62,6 +62,18 @@ typedef NativeFoldOptions = {
 	var typeNames:Array<String>;
 };
 
+/** Per-pack metadata for ChartNative.foldPacks (see PlayState.buildPackFoldMeta). */
+typedef NativePackFoldMeta = {
+	var packSecOffsets:Array<Int>;
+	var secGroups:Array<Int>;
+	var packBases:Array<Float>;
+	var packFloatMode:Array<Int>;
+	var susOffsets:Array<Int>;
+	var susValues:Array<Float>;
+	var typeOffsets:Array<Int>;
+	var typeValues:Array<String>;
+};
+
 typedef NativeFoldResult = {
 	var strumTime:Array<Float>;
 	var sustainLength:Array<Float>;
@@ -106,6 +118,12 @@ private extern class ChartNativeImpl
 		isNewVersion:Bool, songSpeed:Float, sustainSpeedDiv:Float, playOpponent:Bool, rewrite:Bool,
 		rewriteAmmo:Int, stepCrochet:Float, rangeMs:Float, minGapPx:Float, maniaScale:Float,
 		typeNames:Array<String>):Int;
+	@:native("seiun_chart_fold_packs") public static function foldPacks(paths:Array<String>, packSecOffsets:Array<Int>,
+		globalGroups:Array<Int>, globalFlags:Array<Int>, globalBpm:Array<Float>, packBases:Array<Float>,
+		packFloatMode:Array<Int>, susOffsets:Array<Int>, susValues:Array<Float>, typeOffsets:Array<Int>,
+		typeValues:Array<String>, workers:Int, laneCount:Int, mania:Int, isNewVersion:Bool, songSpeed:Float,
+		sustainSpeedDiv:Float, playOpponent:Bool, rewrite:Bool, rewriteAmmo:Int, stepCrochet:Float,
+		rangeMs:Float, minGapPx:Float, maniaScale:Float, typeNames:Array<String>):Int;
 	@:native("seiun_chart_fold_strum") public static function foldStrum():Array<Float>;
 	@:native("seiun_chart_fold_sustain") public static function foldSustain():Array<Float>;
 	@:native("seiun_chart_fold_parent_st") public static function foldParentST():Array<Float>;
@@ -143,6 +161,14 @@ extern ::Array<double> seiun_chart_scan_sec_bpm();
 extern double seiun_chart_scan_ms();
 extern void seiun_chart_scan_cleanup();
 extern int seiun_chart_fold(::Array< ::String > paths, ::Array<double> start, ::Array<int> len, ::Array<int> part,
+	int workers, int laneCount, int mania, bool isNewVersion, double songSpeed, double sustainSpeedDiv,
+	bool playOpponent, bool rewrite, int rewriteAmmo, double stepCrochet, double rangeMs, double minGapPx,
+	double maniaScale, ::Array< ::String > typeNames);
+extern int seiun_chart_fold_packs(::Array< ::String > paths, ::Array<int> packSecOffsets,
+	::Array<int> globalGroups, ::Array<int> globalFlags, ::Array<double> globalBpm,
+	::Array<double> packBases, ::Array<int> packFloatMode,
+	::Array<int> susOffsets, ::Array<double> susValues,
+	::Array<int> typeOffsets, ::Array< ::String > typeValues,
 	int workers, int laneCount, int mania, bool isNewVersion, double songSpeed, double sustainSpeedDiv,
 	bool playOpponent, bool rewrite, int rewriteAmmo, double stepCrochet, double rangeMs, double minGapPx,
 	double maniaScale, ::Array< ::String > typeNames);
@@ -198,6 +224,7 @@ extern double seiun_chart_debug_blocks();
 #include <exception>
 
 #include <chrono>
+#include <zlib.h>
 
 #if defined(_M_X64) || defined(_M_IX86) || defined(__SSE2__)
 #define SEINATIVE_SSE2 1
@@ -1580,6 +1607,8 @@ struct BlockNotes
 	std::vector<int> typeIdx;
 	std::vector<int> flags;
 	std::vector<int> typeFlags;
+	/** Expanded note count of each entry (1 for JSON entries; chartpack repeat groups can be larger). */
+	std::vector<int> repeat;
 	bool ok = true;
 	std::string error;
 };
@@ -1986,6 +2015,7 @@ static bool parse_notes_range(const unsigned char *data, size_t len, const FoldS
 		blk.typeIdx.push_back(tIdx);
 		blk.flags.push_back(fl);
 		blk.typeFlags.push_back((int)tFlags);
+		blk.repeat.push_back(1);
 
 		ms.ws();
 		int d = ms.cur();
@@ -2028,6 +2058,7 @@ static void parse_block(const FoldSource &src, const FoldCfg &cfg, ParsedChunk &
 		blk.typeIdx.reserve(est);
 		blk.flags.reserve(est);
 		blk.typeFlags.reserve(est);
+		blk.repeat.reserve(est);
 	}
 	bool ok = true;
 	std::string error;
@@ -2161,9 +2192,14 @@ static bool fold_chunk(const ParsedChunk &chunk, const FoldCfg &cfg, FoldState &
 				int nd = blk.noteData[(size_t)i];
 				int ti = blk.typeIdx[(size_t)i];
 				int fl = blk.flags[(size_t)i];
-				out.fedCount += 1.0;
+				int rep = (blk.repeat.size() > (size_t)i) ? blk.repeat[(size_t)i] : 1;
+				if (rep < 1) rep = 1;
 				bool hold = sus > 0;
-				if (!hold)
+
+				// chartpack repeat group: one tap group stands for rep identical notes. This is
+				// GhostCollapser.feedRepeat(): absorb up to the MAX_REPRESENTED cap into the current
+				// representative, then emit rows in MAX_REPRESENTED chunks. A JSON entry has rep=1.
+				if (!hold && rep > 1)
 				{
 					int lane = nd < 0 ? -nd : nd;
 					if (lane >= cfg.laneCount) lane %= cfg.laneCount;
@@ -2181,46 +2217,101 @@ static bool fold_chunk(const ParsedChunk &chunk, const FoldCfg &cfg, FoldState &
 								mergeable = true;
 						}
 					}
-					if (mergeable && st.lastDensity[(size_t)slot] > 0 && st.lastDensity[(size_t)slot] < MAX_REPRESENTED)
+					out.fedCount += (double)rep;
+					int remaining = rep;
+					if (mergeable && st.lastDensity[(size_t)slot] > 0)
 					{
-						st.lastDensity[(size_t)slot] += 1.0;
-						continue;
-					}
-					int prevRow = st.anchorRow[(size_t)slot];
-					if (prevRow >= 0 && st.lastDensity[(size_t)slot] > 0)
-						out.density[(size_t)prevRow] = st.lastDensity[(size_t)slot];
-					if ((int)out.strumTime.size() >= MAX_EMITTED_ROWS) { out.error = "row cap reached"; return false; }
-					int row = (int)out.strumTime.size();
-					emit_row(out, strum, sus, 0.0, 0.0, step, 1.0, nd, cfg.mania, ti, fl);
-					track_row(out, strum);
-					st.anchorRow[(size_t)slot] = row;
-					st.lastDensity[(size_t)slot] = 1.0;
-					st.lastTime[(size_t)slot] = strum;
-					st.lastRate[(size_t)slot] = cfg.pxPerMs;
-					st.lastSlowRate[(size_t)slot] = cfg.pxPerMs;
-				}
-				else
-				{
-					if ((int)out.strumTime.size() >= MAX_EMITTED_ROWS) { out.error = "row cap reached"; return false; }
-					emit_row(out, strum, sus, 0.0, 0.0, step, 1.0, nd, cfg.mania, ti, fl);
-					track_row(out, strum);
-				}
-				if (sus >= 1.0)
-				{
-					double fd = floor(sus / step);
-					if (fd >= 1.0)
-					{
-						if (fd > 10000000.0) { out.error = "sustain length past the fold limit"; return false; }
-						int floorSus = (int)fd;
-						int keepFl = fl & ~(2 | 4);
-						for (int j = 0; j <= floorSus; j++)
+						int space = (int)MAX_REPRESENTED - (int)st.lastDensity[(size_t)slot];
+						if (space > 0)
 						{
-							double t = (strum + step * (double)j) + susBase;
-							int fl2 = keepFl | 2 | ((j == floorSus) ? 4 : 0);
-							if ((int)out.strumTime.size() >= MAX_EMITTED_ROWS) { out.error = "row cap reached"; return false; }
-							emit_row(out, t, sus, strum, sus, step, 1.0, nd, cfg.mania, ti, fl2);
-							track_row(out, t);
-							out.fedCount += 1.0;
+							int add = remaining < space ? remaining : space;
+							st.lastDensity[(size_t)slot] += (double)add;
+							remaining -= add;
+						}
+					}
+					while (remaining > 0)
+					{
+						int d = remaining > (int)MAX_REPRESENTED ? (int)MAX_REPRESENTED : remaining;
+						if ((int)out.strumTime.size() >= MAX_EMITTED_ROWS) { out.error = "row cap reached"; return false; }
+						int row = (int)out.strumTime.size();
+						emit_row(out, strum, sus, 0.0, 0.0, step, 1.0, nd, cfg.mania, ti, fl);
+						out.density[(size_t)row] = (double)d;
+						track_row(out, strum);
+						st.anchorRow[(size_t)slot] = row;
+						st.lastDensity[(size_t)slot] = (double)d;
+						st.lastTime[(size_t)slot] = strum;
+						st.lastRate[(size_t)slot] = cfg.pxPerMs;
+						st.lastSlowRate[(size_t)slot] = cfg.pxPerMs;
+						remaining -= d;
+					}
+					continue;
+				}
+
+				// Holds with a repeat are emitted once per occurrence by the Haxe loop. Taps with
+				// rep=1 also take this path (occurrences=1), so the plain JSON path is unchanged.
+				int occurrences = hold ? rep : 1;
+				for (int occurrence = 0; occurrence < occurrences; occurrence++)
+				{
+					out.fedCount += 1.0;
+					if (!hold)
+					{
+						int lane = nd < 0 ? -nd : nd;
+						if (lane >= cfg.laneCount) lane %= cfg.laneCount;
+						int slot = (((fl & 1) != 0) ? cfg.laneCount : 0) + lane;
+						bool mergeable = false;
+						if (st.anchorRow[(size_t)slot] >= 0 && st.lastRate[(size_t)slot] == cfg.pxPerMs &&
+							st.lastSlowRate[(size_t)slot] > 0)
+						{
+							double dt = strum - st.lastTime[(size_t)slot];
+							if (dt >= 0)
+							{
+								if (dt <= cfg.rangeMs)
+									mergeable = true;
+								else if (cfg.minGapPx > 0 && dt * st.lastSlowRate[(size_t)slot] < cfg.minGapPx)
+									mergeable = true;
+							}
+						}
+						if (mergeable && st.lastDensity[(size_t)slot] > 0 && st.lastDensity[(size_t)slot] < MAX_REPRESENTED)
+						{
+							st.lastDensity[(size_t)slot] += 1.0;
+							continue;
+						}
+						int prevRow = st.anchorRow[(size_t)slot];
+						if (prevRow >= 0 && st.lastDensity[(size_t)slot] > 0)
+							out.density[(size_t)prevRow] = st.lastDensity[(size_t)slot];
+						if ((int)out.strumTime.size() >= MAX_EMITTED_ROWS) { out.error = "row cap reached"; return false; }
+						int row = (int)out.strumTime.size();
+						emit_row(out, strum, sus, 0.0, 0.0, step, 1.0, nd, cfg.mania, ti, fl);
+						track_row(out, strum);
+						st.anchorRow[(size_t)slot] = row;
+						st.lastDensity[(size_t)slot] = 1.0;
+						st.lastTime[(size_t)slot] = strum;
+						st.lastRate[(size_t)slot] = cfg.pxPerMs;
+						st.lastSlowRate[(size_t)slot] = cfg.pxPerMs;
+					}
+					else
+					{
+						if ((int)out.strumTime.size() >= MAX_EMITTED_ROWS) { out.error = "row cap reached"; return false; }
+						emit_row(out, strum, sus, 0.0, 0.0, step, 1.0, nd, cfg.mania, ti, fl);
+						track_row(out, strum);
+					}
+					if (sus >= 1.0)
+					{
+						double fd = floor(sus / step);
+						if (fd >= 1.0)
+						{
+							if (fd > 10000000.0) { out.error = "sustain length past the fold limit"; return false; }
+							int floorSus = (int)fd;
+							int keepFl = fl & ~(2 | 4);
+							for (int j = 0; j <= floorSus; j++)
+							{
+								double t = (strum + step * (double)j) + susBase;
+								int fl2 = keepFl | 2 | ((j == floorSus) ? 4 : 0);
+								if ((int)out.strumTime.size() >= MAX_EMITTED_ROWS) { out.error = "row cap reached"; return false; }
+								emit_row(out, t, sus, strum, sus, step, 1.0, nd, cfg.mania, ti, fl2);
+								track_row(out, t);
+								out.fedCount += 1.0;
+							}
 						}
 					}
 				}
@@ -2555,6 +2646,662 @@ static int run_fold_impl(const ::Array< ::String > &paths, const ::Array<double>
 // Failure is a return value, never a process abort. Anything thrown inside run_fold_impl (allocation
 // failure, std::thread construction, ...) unwinds through the ChunkSlot destructors, which join the
 // still-running parsers, and lands here; the Haxe caller then takes the old, correct path.
+// ----------------------------------------------------------------------------
+// Packed chart (SEIUNPK1) fold: the same BlockNotes + fold_chunk consumer as
+// foldParts, but the source is each pack group stream. One pack is inflated at
+// a time (bewilderment: 0.4 GB max instead of 57 GB for all 152); sections are
+// split into 4M-group chunks that workers decode from the shared raw buffer.
+// ----------------------------------------------------------------------------
+struct PackFoldMeta
+{
+	FilePath path;
+	int secBegin = 0;
+	int secCount = 0;
+	double base = 0;
+	bool floatMode = false;
+	std::vector<double> sustains;
+	std::vector<std::string> types;
+	double groupDataStart = 0;
+	uint32_t groupCompLen = 0;
+	uint32_t groupRawLen = 0;
+};
+
+static inline uint32_t pack_le32(const unsigned char *p)
+{
+	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static bool pack_read_layout(PackFoldMeta &pm)
+{
+	FILE *f = open_read(pm.path);
+	if (!f) return false;
+	bool ok = false;
+	std::vector<unsigned char> b;
+	do
+	{
+		if (!read_at(f, 0, 12, b)) break;
+		if (memcmp(b.data(), "SEIUNPK1", 8) != 0) break;
+		uint32_t hl = pack_le32(b.data() + 8);
+		int64_t p = 12 + (int64_t)hl;
+		if (!read_at(f, p, 8, b)) break;
+		uint32_t sc = pack_le32(b.data());
+		p += 8 + (int64_t)sc;
+		if (!read_at(f, p, 8, b)) break;
+		uint32_t gc = pack_le32(b.data());
+		uint32_t gr = pack_le32(b.data() + 4);
+		if (gc == 0 || gr == 0 || gr > 0x7fffffffu) break;
+		pm.groupDataStart = (double)(p + 8);
+		pm.groupCompLen = gc;
+		pm.groupRawLen = gr;
+		ok = true;
+	} while (false);
+	fclose(f);
+	return ok;
+}
+
+static bool pack_inflate_groups(const PackFoldMeta &pm, std::vector<unsigned char> &out)
+{
+	FILE *f = open_read(pm.path);
+	if (!f) return false;
+	std::vector<unsigned char> comp((size_t)pm.groupCompLen);
+	bool readok = read_at(f, (int64_t)pm.groupDataStart, comp.size(), comp);
+	fclose(f);
+	if (!readok) return false;
+	out.resize((size_t)pm.groupRawLen);
+	uLongf dest = (uLongf)pm.groupRawLen;
+	int zr = uncompress((Bytef *)out.data(), &dest, (const Bytef *)comp.data(), (uLong)comp.size());
+	if (zr != Z_OK || dest != (uLongf)pm.groupRawLen)
+	{
+		out.clear();
+		return false;
+	}
+	return true;
+}
+
+static inline bool pack_varint(const unsigned char *&p, const unsigned char *end, uint32_t &out)
+{
+	uint32_t r = 0;
+	int shift = 0;
+	for (int i = 0; i < 5; i++)
+	{
+		if (p >= end) return false;
+		unsigned int c = *p++;
+		r |= (uint32_t)(c & 0x7Fu) << shift;
+		if ((c & 0x80u) == 0) { out = r; return true; }
+		shift += 7;
+	}
+	return false;
+}
+
+static inline int pack_zigzag(uint32_t n)
+{
+	return (int)((n >> 1) ^ (0u - (n & 1u)));
+}
+
+static bool pack_section_offsets(const PackFoldMeta &pm, const std::vector<unsigned char> &raw,
+	const std::vector<int> &secGroups, std::vector<size_t> &offsets)
+{
+	offsets.resize((size_t)pm.secCount);
+	const unsigned char *base = raw.data();
+	const unsigned char *p = base;
+	const unsigned char *end = p + raw.size();
+	for (int s = 0; s < pm.secCount; s++)
+	{
+		offsets[(size_t)s] = (size_t)(p - base);
+		int n = secGroups[(size_t)(pm.secBegin + s)];
+		for (int j = 0; j < n; j++)
+		{
+			uint32_t v = 0;
+			if (pm.floatMode)
+			{
+				if (end - p < 8) return false;
+				p += 8;
+			}
+			else if (!pack_varint(p, end, v)) return false;
+			for (int k = 0; k < 4; k++) if (!pack_varint(p, end, v)) return false;
+		}
+	}
+	return p == end;
+}
+
+static void pack_parse_block(const PackFoldMeta &pm, const std::vector<unsigned char> &raw,
+	const std::vector<size_t> &offsets, const std::vector<int> &secGroups,
+	const std::vector<int> &secFlags, const FoldCfg &cfg, ParsedChunk &chunk, int blockIndex,
+	int blockBegin, int blockEnd, TypeInterner &interner)
+{
+	BlockNotes &blk = chunk.blocks[(size_t)blockIndex];
+	blk.secBegin = pm.secBegin + blockBegin;
+	size_t est = 0;
+	for (int s = blockBegin; s < blockEnd; s++) est += (size_t)secGroups[(size_t)(pm.secBegin + s)];
+	blk.strum.reserve(est);
+	blk.sustain.reserve(est);
+	blk.noteData.reserve(est);
+	blk.typeIdx.reserve(est);
+	blk.flags.reserve(est);
+	blk.typeFlags.reserve(est);
+	blk.repeat.reserve(est);
+	blk.secNoteStart.reserve((size_t)(blockEnd - blockBegin));
+	blk.secNoteCount.reserve((size_t)(blockEnd - blockBegin));
+	TypeCache tc;
+	tc.init(cfg.typeNames.size());
+	const unsigned char *rawEnd = raw.data() + raw.size();
+	bool ok = true;
+	std::string error;
+	for (int s = blockBegin; s < blockEnd && ok; s++)
+	{
+		int gsec = pm.secBegin + s;
+		int startIdx = (int)blk.strum.size();
+		int sf = secFlags[(size_t)gsec];
+		bool mustHit = (sf & 1) != 0;
+		bool gfSec = (sf & 2) != 0;
+		const unsigned char *p = raw.data() + offsets[(size_t)s];
+		const unsigned char *end = rawEnd;
+		int32_t prevTick = 0;
+		int groupCount = secGroups[(size_t)gsec];
+		for (int j = 0; j < groupCount; j++)
+		{
+			double strum = 0.0;
+			if (pm.floatMode)
+			{
+				if (end - p < 8) { ok = false; error = "pack group stream ran out of bytes"; break; }
+				memcpy(&strum, p, 8);
+				p += 8;
+			}
+			else
+			{
+				uint32_t dv = 0;
+				if (!pack_varint(p, end, dv)) { ok = false; error = "bad pack tick"; break; }
+				prevTick = (int32_t)((uint32_t)prevTick + (uint32_t)pack_zigzag(dv));
+				strum = (double)prevTick * pm.base;
+			}
+			uint32_t lv = 0, sv = 0, tv = 0, rv = 0;
+			if (!pack_varint(p, end, lv) || !pack_varint(p, end, sv) ||
+				!pack_varint(p, end, tv) || !pack_varint(p, end, rv))
+			{ ok = false; error = "bad pack group record"; break; }
+			int rawData = pack_zigzag(lv);
+			if (cfg.rewrite && rawData >= 0)
+			{
+				bool rewriteHit = (rawData < cfg.rewriteAmmo) ? mustHit : !mustHit;
+				rawData = (rawData % cfg.rewriteAmmo) + (rewriteHit ? 0 : cfg.rewriteAmmo);
+			}
+			int noteDataIdx = rawData % cfg.laneCount;
+			bool gottaHit;
+			if (cfg.isNewVersion) gottaHit = (rawData < cfg.laneCount);
+			else gottaHit = (rawData >= cfg.laneCount) ? !mustHit : mustHit;
+			bool isGFSide = gfSec && (gottaHit == mustHit);
+			if (cfg.playOpponent) gottaHit = !gottaHit;
+			std::string typeStr;
+			bool hasType = false;
+			if (tv < pm.types.size())
+			{
+				const std::string &ts = pm.types[(size_t)tv];
+				if (!ts.empty()) { hasType = true; typeStr = ts; }
+			}
+			int tIdx = -1;
+			unsigned char tFlags = 0;
+			resolve_type(hasType, true, typeStr, 0.0, cfg, interner, tc, &tIdx, &tFlags);
+			int fl = 0;
+			if (gottaHit) fl |= 1;
+			if (isGFSide || (tFlags & 4) != 0) fl |= 8;
+			if ((tFlags & 8) != 0) fl |= 16;
+			if ((tFlags & 2) != 0) fl |= 32;
+			if ((tFlags & 2) != 0 && gottaHit) fl |= 64;
+			bool opp = cfg.playOpponent ? gottaHit : !gottaHit;
+			if (opp) fl |= 128;
+			double sus = (sv < pm.sustains.size()) ? pm.sustains[(size_t)sv] : 0.0;
+			int rep = (int)rv;
+			if (rep < 1) rep = 1;
+			blk.strum.push_back(strum);
+			blk.sustain.push_back(sus);
+			blk.noteData.push_back(noteDataIdx);
+			blk.typeIdx.push_back(tIdx);
+			blk.flags.push_back(fl);
+			blk.typeFlags.push_back((int)tFlags);
+			blk.repeat.push_back(rep);
+		}
+		blk.secNoteStart.push_back(startIdx);
+		blk.secNoteCount.push_back((int)blk.strum.size() - startIdx);
+	}
+	if (!ok)
+	{
+		blk.ok = false;
+		blk.error = error;
+	}
+}
+
+static bool pack_next_chunk(const PackFoldMeta &pm, const std::vector<int> &secGroups, int from, int &to)
+{
+	static const uint64_t PACK_CHUNK_GROUPS = 4000000ull;
+	static const int PACK_CHUNK_SECTIONS = 65536;
+	uint64_t groups = 0;
+	int i = from;
+	while (i < pm.secCount)
+	{
+		groups += (uint64_t)secGroups[(size_t)(pm.secBegin + i)];
+		i++;
+		if (groups >= PACK_CHUNK_GROUPS) break;
+		if (i - from >= PACK_CHUNK_SECTIONS) break;
+	}
+	to = i;
+	return to > from;
+}
+
+static void pack_start_chunk_parse(ChunkSlot &slot, const PackFoldMeta &pm,
+	const std::vector<unsigned char> &raw, const std::vector<size_t> &offsets,
+	const std::vector<int> &secGroups, const std::vector<int> &secFlags,
+	int localBegin, int localEnd, const FoldCfg &cfg, TypeInterner &interner)
+{
+	join_slot_threads(slot.threads);
+	slot.pc.clear();
+	slot.pc.secBegin = pm.secBegin + localBegin;
+	slot.pc.secEnd = pm.secBegin + localEnd;
+	int nsec = localEnd - localBegin;
+	if (nsec <= 0) return;
+	int w = cfg.workers;
+	if (w > nsec) w = nsec;
+	if (w < 1) w = 1;
+	slot.pc.blocks.resize((size_t)w);
+	slot.threads.reserve((size_t)w);
+	std::vector<int> bounds((size_t)w + 1);
+	bounds[0] = localBegin;
+	bounds[(size_t)w] = localEnd;
+	uint64_t total = 0;
+	for (int s = localBegin; s < localEnd; s++) total += (uint64_t)secGroups[(size_t)(pm.secBegin + s)];
+	int cur = localBegin;
+	uint64_t acc = 0;
+	for (int b = 1; b < w; b++)
+	{
+		uint64_t target = total * (uint64_t)b / (uint64_t)w;
+		while (cur < localEnd && acc < target)
+		{
+			acc += (uint64_t)secGroups[(size_t)(pm.secBegin + cur)];
+			cur++;
+		}
+		if (cur < bounds[(size_t)(b - 1)]) cur = bounds[(size_t)(b - 1)];
+		bounds[(size_t)b] = cur;
+	}
+	for (int b = 0; b < w; b++)
+	{
+		int b0 = bounds[(size_t)b];
+		int b1 = bounds[(size_t)(b + 1)];
+		slot.threads.emplace_back([&slot, &pm, &raw, &offsets, &secGroups, &secFlags, &cfg, &interner, b, b0, b1]() {
+			try
+			{
+				pack_parse_block(pm, raw, offsets, secGroups, secFlags, cfg, slot.pc, b, b0, b1, interner);
+			}
+			catch (const std::exception &e)
+			{
+				BlockNotes &blk = slot.pc.blocks[(size_t)b];
+				blk.ok = false;
+				blk.error = std::string("worker exception: ") + e.what();
+			}
+			catch (...)
+			{
+				BlockNotes &blk = slot.pc.blocks[(size_t)b];
+				blk.ok = false;
+				blk.error = "worker exception";
+			}
+		});
+	}
+}
+
+// Cyclic chartparts can return to an earlier time hundreds of times. GhostCollapser does not merge
+// backwards, so a file-order fold leaves every cycle as its own representative; the Haxe path then
+// sorts all those rows (and cannot fit them in Haxe arrays here). Native callers sort the rows
+// stably and collapse what becomes adjacent, keeping the summed noteDensity: the same result as
+// sorting first and folding, without materialising an intermediate 150M-row Haxe array.
+static bool recollapse_sorted_rows(const FoldCfg &cfg, FoldState &st)
+{
+	size_t n = g_fold.strumTime.size();
+	if (n < 2) { g_fold.rowsSorted = true; return true; }
+	std::vector<int> idx((size_t)n);
+	for (size_t i = 0; i < n; i++) idx[i] = (int)i;
+	const std::vector<double> &key = g_fold.strumTime;
+	std::sort(idx.begin(), idx.end(), [&key](int a, int b) {
+		double x = key[(size_t)a];
+		double y = key[(size_t)b];
+		if (x < y) return true;
+		if (x > y) return false;
+		return a < b;
+	});
+	RawFold out;
+	out.typeTable = g_fold.typeTable;
+	out.sawNegativeNote = g_fold.sawNegativeNote;
+	out.rowsSorted = true;
+	st.init(cfg.laneCount);
+	for (size_t k = 0; k < n; k++)
+	{
+		int i = idx[k];
+		double strum = g_fold.strumTime[(size_t)i];
+		double sus = g_fold.sustainLength[(size_t)i];
+		int nd = g_fold.noteData[(size_t)i];
+		int ti = g_fold.typeIdx[(size_t)i];
+		int fl = g_fold.flags[(size_t)i];
+		double step = g_fold.stepCrochetAt[(size_t)i];
+		double oldDensity = g_fold.density[(size_t)i];
+		bool hold = sus > 0 || ((fl & 2) != 0);
+		if (hold)
+		{
+			if ((int)out.strumTime.size() >= MAX_EMITTED_ROWS) { out.error = "row cap reached"; return false; }
+			emit_row(out, strum, sus, g_fold.parentST[(size_t)i], g_fold.parentSL[(size_t)i], step,
+				oldDensity > 1.0 ? oldDensity : 1.0, nd, g_fold.maniaAt[(size_t)i], ti, fl);
+			track_row(out, strum);
+			out.fedCount += 1.0;
+			continue;
+		}
+		int rep = (int)(oldDensity + 0.5);
+		if (rep < 1) rep = 1;
+		out.fedCount += (double)rep;
+		int lane = nd < 0 ? -nd : nd;
+		if (lane >= cfg.laneCount) lane %= cfg.laneCount;
+		int slot = (((fl & 1) != 0) ? cfg.laneCount : 0) + lane;
+		bool mergeable = false;
+		if (st.anchorRow[(size_t)slot] >= 0 && st.lastRate[(size_t)slot] == cfg.pxPerMs &&
+			st.lastSlowRate[(size_t)slot] > 0)
+		{
+			double dt = strum - st.lastTime[(size_t)slot];
+			if (dt >= 0)
+			{
+				if (dt <= cfg.rangeMs) mergeable = true;
+				else if (cfg.minGapPx > 0 && dt * st.lastSlowRate[(size_t)slot] < cfg.minGapPx) mergeable = true;
+			}
+		}
+		int remaining = rep;
+		if (mergeable && st.lastDensity[(size_t)slot] > 0)
+		{
+			int space = (int)MAX_REPRESENTED - (int)st.lastDensity[(size_t)slot];
+			if (space > 0)
+			{
+				int add = remaining < space ? remaining : space;
+				st.lastDensity[(size_t)slot] += (double)add;
+				remaining -= add;
+			}
+		}
+		while (remaining > 0)
+		{
+			int prevRow = st.anchorRow[(size_t)slot];
+			if (prevRow >= 0 && st.lastDensity[(size_t)slot] > 0) out.density[(size_t)prevRow] = st.lastDensity[(size_t)slot];
+			int d = remaining > (int)MAX_REPRESENTED ? (int)MAX_REPRESENTED : remaining;
+			if ((int)out.strumTime.size() >= MAX_EMITTED_ROWS) { out.error = "row cap reached"; return false; }
+			int row = (int)out.strumTime.size();
+			emit_row(out, strum, sus, 0.0, 0.0, step, 1.0, nd, g_fold.maniaAt[(size_t)i], ti, fl);
+			out.density[(size_t)row] = (double)d;
+			track_row(out, strum);
+			st.anchorRow[(size_t)slot] = row;
+			st.lastDensity[(size_t)slot] = (double)d;
+			st.lastTime[(size_t)slot] = strum;
+			st.lastRate[(size_t)slot] = cfg.pxPerMs;
+			st.lastSlowRate[(size_t)slot] = cfg.pxPerMs;
+			remaining -= d;
+		}
+	}
+	for (size_t slot = 0; slot < st.anchorRow.size(); slot++)
+	{
+		int row = st.anchorRow[slot];
+		if (row >= 0 && st.lastDensity[slot] > 0) out.density[(size_t)row] = st.lastDensity[slot];
+	}
+	if (out.fedCount != g_fold.fedCount)
+	{
+		g_fold.error = "sorted recollapse fed count mismatch";
+		return false;
+	}
+	double mx = 0;
+	if (!out.strumTime.empty())
+	{
+		mx = out.strumTime[0];
+		for (size_t i = 1; i < out.strumTime.size(); i++) if (out.strumTime[i] > mx) mx = out.strumTime[i];
+	}
+	out.lastStrumTime = mx;
+	out.ok = true;
+	g_fold = std::move(out);
+	return true;
+}
+static int run_pack_fold_impl(const ::Array< ::String > &paths, const ::Array<int> &packSecOffsets,
+	const ::Array<int> &globalGroups, const ::Array<int> &globalFlags, const ::Array<double> &globalBpm,
+	const ::Array<double> &packBases, const ::Array<int> &packFloatMode,
+	const ::Array<int> &susOffsets, const ::Array<double> &susValues,
+	const ::Array<int> &typeOffsets, const ::Array< ::String > &typeValues,
+	int workers, int laneCount, int mania, bool isNewVersion, double songSpeed, double sustainSpeedDiv,
+	bool playOpponent, bool rewrite, int rewriteAmmo, double stepCrochet, double rangeMs, double minGapPx,
+	double maniaScale, const ::Array< ::String > &typeNamesArr)
+{
+	g_fold.ok = false;
+	g_fold.error.clear();
+	clear_fold_rows();
+	g_fold.fedCount = 0;
+	g_fold.lastStrumTime = 0;
+	g_fold.foldMs = 0;
+	g_fold.sawNegativeNote = false;
+	g_fold.rowsSorted = true;
+	seinative_reset_debug_counters();
+	int64_t t0 = now_ms();
+	FoldCfg cfg;
+	cfg.workers = workers;
+	if (cfg.workers <= 0) cfg.workers = auto_workers();
+	if (cfg.workers < 1) cfg.workers = 1;
+	if (cfg.workers > MAX_WORKERS) cfg.workers = MAX_WORKERS;
+	cfg.laneCount = laneCount;
+	cfg.mania = mania;
+	cfg.isNewVersion = isNewVersion;
+	cfg.playOpponent = playOpponent;
+	cfg.rewrite = rewrite;
+	cfg.rewriteAmmo = rewriteAmmo;
+	cfg.songSpeed = songSpeed;
+	cfg.sustainSpeedDiv = sustainSpeedDiv;
+	cfg.stepCrochet = stepCrochet;
+	cfg.rangeMs = rangeMs;
+	cfg.minGapPx = minGapPx;
+	cfg.maniaScale = maniaScale;
+	if (paths.mPtr == nullptr || paths->length < 1) { g_fold.error = "no pack paths"; return 0; }
+	const int nParts = paths->length;
+	if (nParts > 4096) { g_fold.error = "too many pack parts"; return 0; }
+	if (cfg.laneCount <= 0 || cfg.laneCount > 32) { g_fold.error = "unsupported lane count"; return 0; }
+	if (cfg.rewrite && cfg.rewriteAmmo <= 0) { g_fold.error = "rewrite note style without ammo"; return 0; }
+	if (!is_finite(cfg.songSpeed) || cfg.songSpeed <= 0) cfg.songSpeed = 1.0;
+	if (!is_finite(cfg.minGapPx) || cfg.minGapPx < 0) cfg.minGapPx = 0;
+	if (!is_finite(cfg.rangeMs) || cfg.rangeMs < 0) cfg.rangeMs = 0;
+	if (!is_finite(cfg.maniaScale) || cfg.maniaScale <= 0) cfg.maniaScale = 1.0;
+	cfg.pxPerMs = 0.45 * cfg.songSpeed * cfg.maniaScale;
+	if (!is_finite(cfg.sustainSpeedDiv) || cfg.sustainSpeedDiv <= 0) { g_fold.error = "invalid sustain speed divisor"; return 0; }
+	if (!is_finite(cfg.stepCrochet) || cfg.stepCrochet <= 0) { g_fold.error = "invalid step crochet"; return 0; }
+	if (globalGroups.mPtr == nullptr || globalFlags.mPtr == nullptr || globalBpm.mPtr == nullptr) { g_fold.error = "missing section arrays"; return 0; }
+	const int nSec = globalGroups->length;
+	if (nSec <= 0 || nSec > MAX_SECTIONS) { g_fold.error = "invalid section count"; return 0; }
+	if (globalFlags->length != nSec || globalBpm->length != nSec) { g_fold.error = "section array length mismatch"; return 0; }
+	if (packSecOffsets.mPtr == nullptr || packSecOffsets->length != nParts + 1) { g_fold.error = "bad pack section offsets"; return 0; }
+	if (susOffsets.mPtr == nullptr || susOffsets->length != nParts + 1 || typeOffsets->length != nParts + 1) { g_fold.error = "bad metadata offsets"; return 0; }
+	if (packBases.mPtr == nullptr || packFloatMode.mPtr == nullptr || packBases->length != nParts || packFloatMode->length != nParts) { g_fold.error = "bad pack metadata"; return 0; }
+	if (packSecOffsets->__get(nParts) != nSec) { g_fold.error = "pack section offsets do not cover the chart"; return 0; }
+	std::vector<int> secGroups((size_t)nSec);
+	for (int i = 0; i < nSec; i++) secGroups[(size_t)i] = globalGroups->__get(i);
+	std::vector<int> secFlags((size_t)nSec);
+	for (int i = 0; i < nSec; i++) secFlags[(size_t)i] = globalFlags->__get(i);
+	std::vector<PackFoldMeta> packs((size_t)nParts);
+	for (int i = 0; i < nParts; i++)
+	{
+		PackFoldMeta &pm = packs[(size_t)i];
+		make_path(pm.path, paths->__get(i));
+		int a = packSecOffsets->__get(i), b = packSecOffsets->__get(i + 1);
+		if (a < 0 || b < a || b > nSec) { g_fold.error = "bad pack section range"; return 0; }
+		pm.secBegin = a;
+		pm.secCount = b - a;
+		pm.base = packBases->__get(i);
+		pm.floatMode = packFloatMode->__get(i) != 0;
+		int sa = susOffsets->__get(i), sb = susOffsets->__get(i + 1);
+		if (sa < 0 || sb < sa || sb > susValues->length) { g_fold.error = "bad sustain metadata"; return 0; }
+		pm.sustains.resize((size_t)(sb - sa));
+		for (int k = sa; k < sb; k++) pm.sustains[(size_t)(k - sa)] = susValues->__get(k);
+		int ta = typeOffsets->__get(i), tb = typeOffsets->__get(i + 1);
+		if (ta < 0 || tb < ta || tb > typeValues->length) { g_fold.error = "bad type metadata"; return 0; }
+		pm.types.resize((size_t)(tb - ta));
+		for (int k = ta; k < tb; k++) pm.types[(size_t)(k - ta)] = haxe_string_utf8(typeValues->__get(k));
+		if (!pack_read_layout(pm)) { g_fold.error = "cannot read pack layout"; return 0; }
+	}
+	if (typeNamesArr.mPtr != nullptr)
+	{
+		cfg.typeNames.reserve((size_t)typeNamesArr->length);
+		for (int i = 0; i < typeNamesArr->length; i++) cfg.typeNames.push_back(haxe_string_utf8(typeNamesArr->__get(i)));
+	}
+	cfg.stepAt.resize((size_t)nSec);
+	double step = cfg.stepCrochet;
+	for (int i = 0; i < nSec; i++)
+	{
+		int sf = secFlags[(size_t)i];
+		double bpm = globalBpm->__get(i);
+		if ((sf & 4) != 0 && bpm > 0 && is_finite(bpm))
+		{
+			double crochet = (60.0 / bpm) * 1000.0;
+			step = crochet / 4.0;
+		}
+		cfg.stepAt[(size_t)i] = step;
+	}
+	TypeInterner interner;
+	FoldState st;
+	st.init(cfg.laneCount);
+	ChunkSlot slots[2];
+	bool ok = true;
+	for (int p = 0; p < nParts && ok; p++)
+	{
+		PackFoldMeta &pm = packs[(size_t)p];
+		if (pm.secCount <= 0) continue;
+		std::vector<unsigned char> raw;
+		if (!pack_inflate_groups(pm, raw)) { g_fold.error = "pack group inflate failed"; ok = false; break; }
+		std::vector<size_t> offsets;
+		if (!pack_section_offsets(pm, raw, secGroups, offsets)) { g_fold.error = "pack group index mismatch"; ok = false; break; }
+		int lfrom = 0;
+		int lto = 0;
+		if (!pack_next_chunk(pm, secGroups, lfrom, lto)) { g_fold.error = "empty pack chunk"; ok = false; break; }
+		pack_start_chunk_parse(slots[0], pm, raw, offsets, secGroups, secFlags, lfrom, lto, cfg, interner);
+		int chunkIndex = 0;
+		while (lfrom < pm.secCount)
+		{
+			ChunkSlot &cur = slots[chunkIndex & 1];
+			join_slot_threads(cur.threads);
+			if (chunk_failed(cur.pc))
+			{
+				g_fold.error = cur.pc.error;
+				ok = false;
+				break;
+			}
+			int nextFrom = lto;
+			int nextTo = nextFrom;
+			if (nextFrom < pm.secCount)
+			{
+				pack_next_chunk(pm, secGroups, nextFrom, nextTo);
+				ChunkSlot &nxt = slots[(chunkIndex + 1) & 1];
+				pack_start_chunk_parse(nxt, pm, raw, offsets, secGroups, secFlags, nextFrom, nextTo, cfg, interner);
+			}
+			if (!fold_chunk(cur.pc, cfg, st, g_fold))
+			{
+				g_fold.error = g_fold.error.empty() ? "fold failure" : ("fold failure: " + g_fold.error);
+				join_slot_threads(slots[(chunkIndex + 1) & 1].threads);
+				ok = false;
+				break;
+			}
+			cur.pc.clear();
+			lfrom = nextFrom;
+			lto = nextTo;
+			chunkIndex++;
+		}
+		if (!ok) break;
+		if (g_fold.strumTime.size() >= 20000000ull)
+		{
+			for (size_t slot = 0; slot < st.anchorRow.size(); slot++)
+			{
+				int row = st.anchorRow[slot];
+				if (row >= 0 && st.lastDensity[slot] > 0) g_fold.density[(size_t)row] = st.lastDensity[slot];
+			}
+			if (!recollapse_sorted_rows(cfg, st))
+			{
+				g_fold.error = g_fold.error.empty() ? std::string("sorted recollapse failed") : g_fold.error;
+				ok = false;
+				break;
+			}
+		}
+	}
+	if (!ok)
+	{
+		join_slot_threads(slots[0].threads);
+		join_slot_threads(slots[1].threads);
+		g_fold.ok = false;
+		clear_fold_rows();
+		return 0;
+	}
+	for (size_t slot = 0; slot < st.anchorRow.size(); slot++)
+	{
+		int row = st.anchorRow[slot];
+		if (row >= 0 && st.lastDensity[slot] > 0) g_fold.density[(size_t)row] = st.lastDensity[slot];
+	}
+	double mx = 0;
+	bool any = !g_fold.strumTime.empty();
+	if (any)
+	{
+		mx = g_fold.strumTime[0];
+		for (size_t i = 1; i < g_fold.strumTime.size(); i++)
+			if (g_fold.strumTime[i] > mx) mx = g_fold.strumTime[i];
+	}
+	g_fold.lastStrumTime = mx;
+	g_fold.typeTable.clear();
+	for (size_t i = 0; i < interner.names.size(); i++)
+		g_fold.typeTable.push_back(::String::create(interner.names[i].c_str(), (int)interner.names[i].size()));
+	bool anyEmpty = false;
+	for (size_t i = 0; i < g_fold.typeIdx.size(); i++)
+		if (g_fold.typeIdx[i] < 0) { anyEmpty = true; break; }
+	if (anyEmpty) g_fold.typeTable.push_back(::String::create("", 0));
+	g_fold.ok = true;
+	if (!g_fold.rowsSorted)
+	{
+		if (!recollapse_sorted_rows(cfg, st))
+		{
+			g_fold.ok = false;
+			if (g_fold.error.empty()) g_fold.error = "sorted recollapse failed";
+			clear_fold_rows();
+			return 0;
+		}
+		g_fold.ok = true;
+	}
+	g_fold.foldMs = (double)(now_ms() - t0);
+	return 1;
+}
+
+static int run_pack_fold(const ::Array< ::String > &paths, const ::Array<int> &packSecOffsets,
+	const ::Array<int> &globalGroups, const ::Array<int> &globalFlags, const ::Array<double> &globalBpm,
+	const ::Array<double> &packBases, const ::Array<int> &packFloatMode,
+	const ::Array<int> &susOffsets, const ::Array<double> &susValues,
+	const ::Array<int> &typeOffsets, const ::Array< ::String > &typeValues,
+	int workers, int laneCount, int mania, bool isNewVersion, double songSpeed, double sustainSpeedDiv,
+	bool playOpponent, bool rewrite, int rewriteAmmo, double stepCrochet, double rangeMs, double minGapPx,
+	double maniaScale, const ::Array< ::String > &typeNamesArr)
+{
+	try
+	{
+		return run_pack_fold_impl(paths, packSecOffsets, globalGroups, globalFlags, globalBpm, packBases,
+			packFloatMode, susOffsets, susValues, typeOffsets, typeValues, workers, laneCount, mania,
+			isNewVersion, songSpeed, sustainSpeedDiv, playOpponent, rewrite, rewriteAmmo, stepCrochet,
+			rangeMs, minGapPx, maniaScale, typeNamesArr);
+	}
+	catch (const std::bad_alloc &)
+	{
+		g_fold.ok = false;
+		g_fold.error = "out of memory";
+		clear_fold_rows();
+		return 0;
+	}
+	catch (const std::exception &e)
+	{
+		g_fold.ok = false;
+		g_fold.error = std::string("exception: ") + e.what();
+		clear_fold_rows();
+		return 0;
+	}
+	catch (...)
+	{
+		g_fold.ok = false;
+		g_fold.error = "unknown exception";
+		clear_fold_rows();
+		return 0;
+	}
+}
 static int run_fold(const ::Array< ::String > &paths, const ::Array<double> &startArr, const ::Array<int> &lenArr,
 	const ::Array<int> &partArr, const ::Array<int> &secFlagsArr, const ::Array<double> &secBpmArr,
 	int workers, int laneCount, int mania, bool isNewVersion, double songSpeed, double sustainSpeedDiv,
@@ -2677,6 +3424,30 @@ int seiun_chart_fold(::Array< ::String > paths, ::Array<double> start, ::Array<i
 	}
 }
 
+int seiun_chart_fold_packs(::Array< ::String > paths, ::Array<int> packSecOffsets,
+	::Array<int> globalGroups, ::Array<int> globalFlags, ::Array<double> globalBpm,
+	::Array<double> packBases, ::Array<int> packFloatMode, ::Array<int> susOffsets,
+	::Array<double> susValues, ::Array<int> typeOffsets, ::Array< ::String > typeValues,
+	int workers, int laneCount, int mania, bool isNewVersion, double songSpeed, double sustainSpeedDiv,
+	bool playOpponent, bool rewrite, int rewriteAmmo, double stepCrochet, double rangeMs, double minGapPx,
+	double maniaScale, ::Array< ::String > typeNames)
+{
+	try
+	{
+		return seinative::run_pack_fold(paths, packSecOffsets, globalGroups, globalFlags, globalBpm,
+			packBases, packFloatMode, susOffsets, susValues, typeOffsets, typeValues, workers, laneCount,
+			mania, isNewVersion, songSpeed, sustainSpeedDiv, playOpponent, rewrite, rewriteAmmo,
+			stepCrochet, rangeMs, minGapPx, maniaScale, typeNames);
+	}
+	catch (...)
+	{
+		seinative::g_fold.ok = false;
+		seinative::g_fold.error = "native exception";
+		seinative::clear_fold_rows();
+		return 0;
+	}
+}
+
 ::Array<double> seiun_chart_fold_strum() { return to_haxe_doubles(seinative::g_fold.strumTime); }
 ::Array<double> seiun_chart_fold_sustain() { return to_haxe_doubles(seinative::g_fold.sustainLength); }
 ::Array<double> seiun_chart_fold_parent_st() { return to_haxe_doubles(seinative::g_fold.parentST); }
@@ -2705,6 +3476,9 @@ double seiun_chart_debug_decode_ms() { return (double)seinative::g_dbg_decode_ms
 double seiun_chart_debug_blocks() { return (double)seinative::g_dbg_blocks.load(); }
 double seiun_chart_debug_parse_wait_ms() { return (double)seinative::g_debug_parse_wait_ms; }
 double seiun_chart_debug_fold_only_ms() { return (double)seinative::g_debug_fold_only_ms; }')
+// The chartpack group stream is zlib-deflated. hxcpp links zlib but does not add its thirdparty
+// include directory to generated Haxe C++ files, so ChartNative.cpp needs it for <zlib.h>.
+@:buildXml("<files id=\"haxe\"><compilerflag value=\"-I${HXCPP}/project/thirdparty/zlib-ng-2.3.90\" /><compilerflag value=\"-I${HXCPP}/project/thirdparty/zlib-1.2.11\" /></files>")
 class ChartNative
 {
 	/** Whether the native module was compiled in and initialised. */
@@ -2755,6 +3529,43 @@ class ChartNative
 			opts.laneCount, opts.mania, opts.isNewVersion, opts.songSpeed, opts.sustainSpeedDiv,
 			opts.playOpponent, opts.rewrite, opts.rewriteAmmo, opts.stepCrochet, opts.rangeMs,
 			opts.minGapPx, opts.maniaScale, opts.typeNames);
+		if (ok <= 0) return null;
+		var result:NativeFoldResult = {
+			strumTime: ChartNativeImpl.foldStrum(),
+			sustainLength: ChartNativeImpl.foldSustain(),
+			parentST: ChartNativeImpl.foldParentST(),
+			parentSL: ChartNativeImpl.foldParentSL(),
+			stepCrochetAt: ChartNativeImpl.foldStep(),
+			density: ChartNativeImpl.foldDensity(),
+			noteData: ChartNativeImpl.foldNoteData(),
+			maniaAt: ChartNativeImpl.foldMania(),
+			typeIdx: ChartNativeImpl.foldTypeIdx(),
+			flags: ChartNativeImpl.foldFlags(),
+			typeTable: ChartNativeImpl.foldTypes(),
+			fedCount: ChartNativeImpl.foldFed(),
+			lastStrumTime: ChartNativeImpl.foldLastStrum(),
+			sawNegativeNote: ChartNativeImpl.foldSawNegative(),
+			rowsSorted: ChartNativeImpl.foldRowsSorted(),
+			foldMs: ChartNativeImpl.foldMs()
+		};
+		ChartNativeImpl.foldCleanup();
+		return result;
+		#else
+		return null;
+		#end
+	}
+
+	/** Phase 2 for packed charts: decode each chartpack group stream directly and fold it. */
+	public static function foldPacks(paths:Array<String>, meta:NativePackFoldMeta, secFlags:Array<Int>,
+		secBpm:Array<Float>, opts:NativeFoldOptions):NativeFoldResult
+	{
+		#if cpp
+		if (paths == null || meta == null || secFlags == null || secBpm == null || opts == null) return null;
+		var ok:Int = ChartNativeImpl.foldPacks(paths, meta.packSecOffsets, meta.secGroups, secFlags, secBpm,
+			meta.packBases, meta.packFloatMode, meta.susOffsets, meta.susValues, meta.typeOffsets,
+			meta.typeValues, opts.workers, opts.laneCount, opts.mania, opts.isNewVersion, opts.songSpeed,
+			opts.sustainSpeedDiv, opts.playOpponent, opts.rewrite, opts.rewriteAmmo, opts.stepCrochet,
+			opts.rangeMs, opts.minGapPx, opts.maniaScale, opts.typeNames);
 		if (ok <= 0) return null;
 		var result:NativeFoldResult = {
 			strumTime: ChartNativeImpl.foldStrum(),
