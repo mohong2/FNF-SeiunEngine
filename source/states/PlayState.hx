@@ -941,8 +941,12 @@ class PlayState extends MusicBeatState
 	}
 
 
+	/** fixedTimestep in effect before this PlayState; restored when the state is destroyed. */
+	var _fixedTimestepBeforePlay:Bool = true;
+
 	override public function create()
 	{
+		_fixedTimestepBeforePlay = FlxG.fixedTimestep;
 		backend.ScriptLog.write('state', 'PlayState.create() ENTER  instance=' + Std.string(this)
 			+ '  luaArray=' + (luaArray == null ? 'null' : Std.string(luaArray.length))
 			+ '  song=' + (SONG == null ? 'null' : SONG.song));
@@ -1664,6 +1668,10 @@ class PlayState extends MusicBeatState
 
 		FlxG.worldBounds.set(0, 0, FlxG.width, FlxG.height);
 
+		// PlayState uses variable timestep (the pre-existing gameplay contract): its logic
+		// consumes elapsed per update and its mod callbacks are update-driven. Enabling a
+		// 360Hz fixed loop here changes that cadence (LimoStage's fast car, onUpdate scripts,
+		// several per-update perf gates), without fixing simulation speed. Do not force it.
 		FlxG.fixedTimestep = false;
 		moveCameraSection();
 
@@ -11154,6 +11162,9 @@ if (CompatEngine.isModern() && hasActiveScripts()) {
 		if (!_toChartEditor && _chartSongForCleanup == SONG && Song.isDomReleased(SONG))
 			Song.releaseAfterPlay(SONG);
 		ChartPack.clearCache();
+		// Do not leak PlayState's variable-timestep choice to menus: restore the value that
+		// was in effect before entering this state (normally HaxeFlixel's default true).
+		FlxG.fixedTimestep = _fixedTimestepBeforePlay;
 		instance = null;
 
 		super.destroy();
