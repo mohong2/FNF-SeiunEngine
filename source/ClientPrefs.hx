@@ -88,6 +88,13 @@ import sys.io.Process;
 	public var transitionStyle:String = 'Wipe';
 	public var shaders:Bool = true;
 	public var framerate:Int = 60;
+	/**
+	 * Vertical sync for the window's graphics backend: ON maps to the GL swap
+	 * interval 1 / Vulkan FIFO, OFF to interval 0 / an uncapped present mode.
+	 * Persisted like the other settings; applyVSyncPreference() is what actually
+	 * pushes it to the window after loading or when the checkbox is toggled.
+	 */
+	public var vsync:Bool = false;
 	public var drawFramerate:Int = 144;
 	public var cursing:Bool = true;
 	public var violence:Bool = true;
@@ -440,6 +447,7 @@ class ClientPrefs {
 	public static var middleScroll(get, never):Bool;
 	public static var opponentStrums(get, never):Bool;
 	public static var showFPS(get, never):Bool;
+	public static var vsync(get, never):Bool;
 	public static var flashing(get, never):Bool;
 	public static var globalAntialiasing(get, never):Bool;
 	public static var noteSplashes(get, never):Bool;
@@ -564,6 +572,7 @@ class ClientPrefs {
 	static inline function get_middleScroll() return data.middleScroll;
 	static inline function get_opponentStrums() return data.opponentStrums;
 	static inline function get_showFPS() return data.showFPS;
+	static inline function get_vsync() return data.vsync;
 	static inline function get_flashing() return data.flashing;
 	static inline function get_globalAntialiasing() return data.globalAntialiasing;
 	static inline function get_noteSplashes() return data.noteSplashes;
@@ -986,6 +995,111 @@ class ClientPrefs {
 		loadPrefs();
 	}
 
+	/** Result of the last push to the window backend (diagnostics and tests). */
+	public static var lastVSyncApplied:Bool = false;
+	#if cpp
+	/** The window that already carries the VSync lifecycle listeners, if any. */
+	static var vsyncLifecycleWindow:lime.ui.Window = null;
+	/** Frames left to retry a request made before the GL context was current. */
+	static var vsyncRetryFrames:Int = 0;
+	static var vsyncFailureLogged:Bool = false;
+	#end
+
+	/**
+	 * Pushes ClientPrefs.data.vsync to the current Lime window.
+	 *
+	 * This is the only place that turns the stored preference into a window
+	 * change. It is called after loadPrefs(), when the options checkbox toggles,
+	 * and when Lime reports the render context restored. The Boolean comes from
+	 * the native backend: false means the context was not current yet or the
+	 * mode is not supported. In the former case a short retry is armed on the
+	 * window's onRender event, where Lime has made the GL context current (and
+	 * where an attached Vulkan renderer can rebuild its swapchain).
+	 */
+	public static function applyVSyncPreference():Bool
+	{
+		#if cpp
+		var app = lime.app.Application.current;
+		var window = app != null ? app.window : null;
+
+		if (window == null)
+		{
+			lastVSyncApplied = false;
+			vsyncRetryFrames = 30;
+			return false;
+		}
+
+		ensureVSyncLifecycle(window);
+
+		var ok = pushVSyncPreference(window);
+		if (ok)
+		{
+			vsyncRetryFrames = 0;
+			vsyncFailureLogged = false;
+		}
+		else
+		{
+			vsyncRetryFrames = 30;
+		}
+		return ok;
+		#else
+		lastVSyncApplied = false;
+		return false;
+		#end
+	}
+
+	#if cpp
+	static function pushVSyncPreference(window:lime.ui.Window):Bool
+	{
+		var ok = window.setVSyncMode(data.vsync == true
+			? lime.ui.WindowVSyncMode.ON
+			: lime.ui.WindowVSyncMode.OFF);
+		lastVSyncApplied = ok;
+		return ok;
+	}
+
+	/** Binds the reapply hooks once for the life of this window. */
+	static function ensureVSyncLifecycle(window:lime.ui.Window):Void
+	{
+		if (vsyncLifecycleWindow == window) return;
+
+		if (vsyncLifecycleWindow != null)
+		{
+			vsyncLifecycleWindow.onRender.remove(onVSyncRender);
+			vsyncLifecycleWindow.onRenderContextRestored.remove(onVSyncContextRestored);
+		}
+
+		vsyncLifecycleWindow = window;
+		window.onRender.add(onVSyncRender);
+		window.onRenderContextRestored.add(onVSyncContextRestored);
+	}
+
+	static function onVSyncRender(context:lime.graphics.RenderContext):Void
+	{
+		if (vsyncRetryFrames <= 0 || vsyncLifecycleWindow == null) return;
+
+		vsyncRetryFrames--;
+		if (pushVSyncPreference(vsyncLifecycleWindow))
+		{
+			vsyncRetryFrames = 0;
+			vsyncFailureLogged = false;
+		}
+		else if (vsyncRetryFrames == 0 && !vsyncFailureLogged)
+		{
+			vsyncFailureLogged = true;
+			TraceManager.warn('trace.clientPrefs.vsyncFailed',
+				'VSync could not be applied to the current window (requested={})', [data.vsync == true]);
+		}
+	}
+
+	static function onVSyncContextRestored(context:lime.graphics.RenderContext):Void
+	{
+		// A (re)created context starts with its default swap interval or swapchain:
+		// push the saved choice again instead of leaving it at the default.
+		applyVSyncPreference();
+	}
+	#end
+
 	public static function loadPrefs() {
 		if (data == null) data = {};
 		if (defaultData == null) defaultData = {};
@@ -1231,6 +1345,11 @@ class ClientPrefs {
 
 		// Save file loaded; saveSettings() may write from here on
 		prefsLoaded = true;
+
+		// Push the saved VSync mode once the window and its GL context exist. A
+		// context that is not current yet makes this return false and arm the
+		// onRender retry; the setting itself is never changed by a failed apply.
+		applyVSyncPreference();
 	}
 
 	/**

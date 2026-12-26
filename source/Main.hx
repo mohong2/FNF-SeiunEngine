@@ -919,6 +919,11 @@ class Main extends Sprite
 		// reset it).
 		runtime.preferred = function() return backend.RendererChoice.wanted();
 
+		// The saved VSync preference creates the first Vulkan swapchain in the right
+		// present mode. Later toggles go through Window.setVSyncMode, which reaches
+		// the same present-mode switch from the native window backend.
+		runtime.vsync = ClientPrefs.data.vsync == true;
+
 		#if android
 		// Android cannot have both: the EGL surface SDL created for OpenGL keeps a buffer
 		// producer on the ANativeWindow, and the driver answers
@@ -979,6 +984,12 @@ class Main extends Sprite
 		// Let the settings menu (and anything else) see that this session really is on
 		// Vulkan instead of only assuming OpenGL.
 		backend.RendererChoice.markActive();
+
+		// Check the saved mode against what the new swapchain can really do. The
+		// diagnostic --vulkan-vsync flag is an explicit override, so leave it alone
+		// when present. A false result is logged and retried by ClientPrefs.
+		if (Sys.args().indexOf('--vulkan-vsync') < 0)
+			ClientPrefs.applyVSyncPreference();
 
 		// Take the stage over before this frame is drawn. It used to happen in endFrame(),
 		// which left exactly one frame rendering through the old OpenGLRenderer - and on

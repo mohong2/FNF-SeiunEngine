@@ -252,6 +252,7 @@ class OptionsState extends MusicBeatState
 			'onChangeAntiAliasing'         => onChangeAntiAliasing,
 			'onChangeSeparateUpdateDraw'   => onChangeSeparateUpdateDraw,
 			'onChangeFramerate'            => onChangeFramerate,
+			'onChangeVSync'                => onChangeVSync,
 			'onChangeDrawFramerate'        => onChangeDrawFramerate,
 			#if desktop 'onChangeWindowMode' => onChangeWindowMode, 
 			 'onChangeRunInBackground'      => onChangeRunInBackground,
@@ -2105,6 +2106,25 @@ class OptionsState extends MusicBeatState
 			FlxG.drawFramerate = ClientPrefs.data.framerate;
 			ClientPrefs.data.drawFramerate = ClientPrefs.data.framerate;
 		}
+	}
+
+	/**
+	 * VSync affects presentation, not the Update/Draw FPS: push the new mode to
+	 * the Lime window straight away and persist it for the next launch. A false
+	 * result is reported; ClientPrefs.applyVSyncPreference() has already armed a
+	 * retry on the render callback if the context was not current yet.
+	 */
+	function onChangeVSync()
+	{
+		if (!ClientPrefs.applyVSyncPreference())
+		{
+			TraceManager.warn('trace.options.vsyncNotApplied',
+				'VSync could not be applied to the window immediately; it will be retried on the next frame.', []);
+		}
+
+		// Toggling VSync is rare; write now instead of waiting for the page exit,
+		// so the setting survives even if the game is closed from here.
+		ClientPrefs.saveSettings();
 	}
 
 	function onChangeDrawFramerate()

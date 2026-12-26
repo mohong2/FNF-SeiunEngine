@@ -9,6 +9,17 @@
 		"defaultValue": false
 	},
 	{
+		"nameKey": "option.vsync",
+		"defaultName": "VSync",
+		"descKey": "option.vsync.desc",
+		"defaultDesc": "Synchronises frame presentation with the display refresh rate (swap interval).\nCan remove tearing; when disabled the game presents as fast as it can.\nThis does not change the Update or Draw Framerate settings.",
+		"variable": "vsync",
+		"type": "bool",
+		"defaultValue": false,
+		"onChange": "onChangeVSync",
+		"platform": "native"
+	},
+	{
 		"nameKey": "option.globalAntialiasing",
 		"defaultName": "Anti-Aliasing",
 		"descKey": "option.globalAntialiasing.desc",
