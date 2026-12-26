@@ -85,6 +85,11 @@ jobs:
     continue-on-error: ${{ matrix.experimental == true }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: lime's build number is `git rev-list HEAD --count`, so a
+          # shallow checkout would stamp build 1 instead of matching a local build
+          # of the same commit. See build-android.yml for the Android impact.
+          fetch-depth: 0
 
       - uses: krdlab/setup-haxe@d93667502be3b4f31a94a3308a74388f2e178a8d # v2.1.0
         with:

@@ -143,7 +143,9 @@ jobs:
 
             # Symbol bundles are already in the archive above; everything else is a
             # game build: APK/IPA copied out as-is, desktop targets zipped.
-            case "$d" in *-symbols) continue ;; esac
+            # The iOS build-info artifact is a manifest for the release page, not a
+            # download; keep it out of both the symbols archive and the game zips.
+            case "$d" in *-symbols|*-buildinfo) continue ;; esac
 
             mobile=0
             for f in "$d"/*.apk "$d"/*.ipa; do
@@ -184,6 +186,10 @@ jobs:
           See \`CHANGELOG_SeiunEngine.md\` for the full changelog.
           EOF
           fi
+          # One hash per artifact, read from that platform's own build.json (written by
+          # the <postbuild> hook after linking) instead of assuming all platforms agree.
+          # tools/release_hashes.py explains the fallback for older build runs.
+          python3 tools/release_hashes.py release --fallback-commit "${{ needs.prepare.outputs.commit_sha }}" > artifacts.md
           cat >> release_body.md <<'EOF'
 
           ---
@@ -192,13 +198,10 @@ jobs:
 
           Automated ${{ env.RELEASE_KIND }} from commit `${{ needs.prepare.outputs.commit_sha }}`.
 
-          Artifacts:
-          - Linux x64
-          - Windows x64
-          - macOS x64
-          - macOS arm64 (experimental)
-          - Android (APK, armv7 + arm64)
-          - iOS Device (IPA)
+          Artifacts (build hash - the value shown on the boot screen / watermark):
+          EOF
+          cat artifacts.md >> release_body.md
+          cat >> release_body.md <<'EOF'
 
           ### Crash debugging symbols
 

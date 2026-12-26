@@ -25,6 +25,11 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: lime's build number is `git rev-list HEAD --count`, so a
+          # shallow checkout would stamp build 1 instead of matching a local build
+          # of the same commit. See build-android.yml for the Android impact.
+          fetch-depth: 0
 
       - uses: krdlab/setup-haxe@d93667502be3b4f31a94a3308a74388f2e178a8d # v2.1.0
         with:
@@ -65,5 +70,16 @@ jobs:
         with:
           name: SeiunEngine-ios-device
           path: SeiunEngine-ios-device-${{ env.APP_VERSION }}.ipa
+          if-no-files-found: error
+          retention-days: 14
+
+      # The hash shown on the boot screen / watermark is compiled into the IPA but
+      # the IPA carries no machine-readable stamp. Upload the postbuild manifest on
+      # its own so the release page can name the hash this IPA was really built with
+      # (the other legs ship theirs inside their *-symbols artifact).
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: SeiunEngine-ios-device-buildinfo
+          path: export/symbols/ios-release/build.json
           if-no-files-found: error
           retention-days: 14

@@ -41,6 +41,14 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # lime derives the Android versionCode (and every platform's build
+          # number) from `git rev-list HEAD --count`. The default shallow checkout
+          # has a single commit, so CI silently stamped build 1 - always lower than
+          # a local build of the same commit, and Android rejects that as a
+          # downgrade. Full history makes CI and local builds of one commit agree,
+          # and the number still rises automatically with every new commit.
+          fetch-depth: 0
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
