@@ -87,6 +87,10 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Tags and history are needed to find the previous formal release tag
+          # for the Full Changelog compare link (git describe walks the graph).
+          fetch-depth: 0
 
       # Every published build is a formal release now: tag v<version>, prerelease=false.
       - name: Resolve release metadata
@@ -169,6 +173,7 @@ jobs:
         env:
           CUSTOM_NOTES: ${{ inputs.custom_notes }}
         run: |
+          set -euo pipefail
           # Release notes priority:
           #   1. custom_notes input (workflow_dispatch) — full override
           #   2. release-notes/<version>.md — per-version file (recommended)
@@ -186,6 +191,24 @@ jobs:
           See \`CHANGELOG_SeiunEngine.md\` for the full changelog.
           EOF
           fi
+          # Full Changelog: compare the previous formal release tag against this
+          # release tag. Formal tags look like v<version>, optionally with a lowercase
+          # suffix (v0.2.1, v0.2.1hotfix, v0.2.2); stage pre-releases (*preonline*)
+          # and Alpha pre-releases (*-alpha.*) are never used as the baseline.
+          # Excluding $TAG_NAME keeps a re-run from comparing the tag with itself.
+          # No previous formal tag is an error: a release page must not silently
+          # lose its full changelog.
+          PREV_TAG="$(git describe --tags --abbrev=0 --match 'v[0-9]*' \
+            --exclude '*-alpha.*' --exclude '*preonline*' --exclude "$TAG_NAME" HEAD || true)"
+          if [ -z "$PREV_TAG" ]; then
+            echo "::error::No previous formal release tag found for $TAG_NAME; cannot build the Full Changelog compare link."
+            exit 1
+          fi
+          {
+            printf '\n'
+            printf '**完整更新日志 / Full Changelog**: [%s...%s](https://github.com/%s/compare/%s...%s)\n' \
+              "$PREV_TAG" "$TAG_NAME" "$GITHUB_REPOSITORY" "$PREV_TAG" "$TAG_NAME"
+          } >> release_body.md
           # One hash per artifact, read from that platform's own build.json (written by
           # the <postbuild> hook after linking) instead of assuming all platforms agree.
           # tools/release_hashes.py explains the fallback for older build runs.

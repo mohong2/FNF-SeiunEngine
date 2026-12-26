@@ -37,6 +37,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Tags and history are needed to find the previous formal release tag
+          # for the Full Changelog compare link (git describe walks the graph).
+          fetch-depth: 0
 
       - name: Resolve build run
         env:
@@ -169,6 +173,7 @@ jobs:
         env:
           CUSTOM_NOTES: ${{ inputs.custom_notes }}
         run: |
+          set -euo pipefail
           # Release notes priority:
           #   1. custom_notes input (workflow_dispatch) — full override
           #   2. release-notes/<version>.md — per-version file (recommended)
@@ -194,6 +199,22 @@ jobs:
           No per-version release notes found (\`release-notes/$APP_VERSION.md\`).
           See \`CHANGELOG_SeiunEngine.md\` for the full changelog.
           EOF
+          fi
+          # Full Changelog: formal releases only (the Alpha pre-release keeps its
+          # generic body). Baseline = previous formal release tag; see build-all.yml
+          # for why Alpha and Pre-Online tags are excluded. No baseline is an error.
+          if [ "${{ inputs.alpha }}" != "true" ]; then
+            PREV_TAG="$(git describe --tags --abbrev=0 --match 'v[0-9]*' \
+              --exclude '*-alpha.*' --exclude '*preonline*' --exclude "$TAG_NAME" HEAD || true)"
+            if [ -z "$PREV_TAG" ]; then
+              echo "::error::No previous formal release tag found for $TAG_NAME; cannot build the Full Changelog compare link."
+              exit 1
+            fi
+            {
+              printf '\n'
+              printf '**完整更新日志 / Full Changelog**: [%s...%s](https://github.com/%s/compare/%s...%s)\n' \
+                "$PREV_TAG" "$TAG_NAME" "$GITHUB_REPOSITORY" "$PREV_TAG" "$TAG_NAME"
+            } >> release_body.md
           fi
           # One hash per artifact, read from that platform's own build.json (written by
           # the <postbuild> hook after linking) instead of assuming all platforms agree.
