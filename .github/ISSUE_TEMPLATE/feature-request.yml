@@ -1,24 +1,58 @@
 name: Feature Request
-description: No, i won't add 6K/etc to the engine or winning icons, stop asking for it. REQUESTING FOR A STAGE EDITOR WILL RESULT IN A BAN, I ALREADY SAID I WILL DO IT LATER GOD DAMN IT.
+description: "Suggest an improvement for the base engine. / 向基础引擎提出改进建议"
 labels: [enhancement]
 body:
-  - type: textarea
+  - type: markdown
     attributes:
-      label: What feature do you want to get added on the **base** engine?
+      value: |
+        **Not accepted / 不接受的请求：** 6K+/etc. key-mode support, winning icons, and the Stage Editor (already planned — do not ask again). Requests for these will be closed. **不接受：** 6K+ 等按键模式支持、胜利图标、关卡编辑器（已计划，不要再催），提了会直接关闭。
+
+        Also not feature requests: forgotten credits, or code / performance optimizations that should be a pull request instead. 漏掉的鸣谢不算功能建议；代码和性能优化请直接提 PR。
+
+        Please search [existing issues](https://github.com/mohong2/FNF-SeiunEngine/issues?q=is%3Aissue) and the [docs](https://github.com/mohong2/FNF-SeiunEngine/blob/main/Modding.md) first, and keep suggestions to the base engine (things that should not live only in a mod). 先搜索已有 issue 和文档；只提针对基础引擎、不适合只放在模组里的建议。
+
+        Requests must be written by a human who wants the feature. Unverified / AI-generated requests may be closed. 请求必须由真正需要该功能的人填写，未经核实的 AI 生成内容可能被直接关闭。English or 中文 both fine.
+  - type: textarea
+    id: problem
+    attributes:
+      label: "What problem does this solve? / 想解决什么问题？"
+      description: "Describe the limitation or annoyance you are hitting. / 描述你遇到的不便或限制。"
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: "Proposed solution / 建议的方案"
+    validations:
+      required: true
+  - type: textarea
+    id: why-base
+    attributes:
+      label: "Why should it be in the base engine? / 为什么应该做进基础引擎？"
+      description: "What can't be done in a Lua mod / hscript today? / 现在用 Lua 模组或 hscript 为什么做不到？"
     validations:
       required: true
   - type: dropdown
-    id: eyetest
+    id: area
     attributes:
-      label: To test your sight, and reliability, please select the option of what should NOT be requested.
+      label: "Which part does this concern? / 涉及哪部分？"
       options:
-        - Proper credit that was forgotten
-        - Thing that would not cause problems
-        - Useful feature
-        - Actual feedback
-        - A good idea
-        - Stage Editor, 6K+ support, and winning icons.
-        - Better LUA mod support idea
-        - Code optimization that would make the game faster. (You should make a PR if this is your request, by the way.)
+        - "Gameplay / 玩法"
+        - "UI / 界面"
+        - "Modding (Lua / HScript) / 模组接口"
+        - "Online / multiplayer / 联机"
+        - "Build / platform / 构建与平台"
+        - "Other / 其他"
     validations:
       required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: "Before submitting / 提交前确认"
+      options:
+        - label: "I read the list above and this is not one of the rejected requests. / 我已读完上面的不接受清单，这个请求不在其中。"
+          required: true
+        - label: "I searched existing issues and the docs; this is not already requested or available. / 我已搜索已有 issue 和文档，没有找到相同建议或已有功能。"
+          required: true
+        - label: "I'd be willing to open a pull request for this. / 我愿意为这个功能提 PR。"
+          required: false

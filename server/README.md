@@ -130,6 +130,7 @@ neko raise a raw bind error or overwriting a log that is still being written.
 ```
 server/
 +-- README.md            this file
++-- EMAIL_BLACKLIST      blocked registration email hosts (see "Email blocklist")
 +-- server.hxml          canonical neko compilation entry (-cp server/src + source + source/_online_libs)
 +-- server-cpp.hxml      hxcpp compilation entry -> server/bin/SeiunServer.exe
 +-- build.ps1            one-shot build (-Target neko|cpp|both; -TypeCheck; -NoBoot)
@@ -147,6 +148,24 @@ The compilation closure is this directory plus `source/online/backend/schema/**`
 schema classes shared with the client) and `source/_online_libs/**` (`io.colyseus.*`,
 `org.msgpack.*`). The client build does not compile the server: `-main online_server.Main` appears
 only in `server/server.hxml` and `server/server-cpp.hxml`.
+
+## Email blocklist
+
+`/api/auth/register` and `/api/account/email/set` reject email hosts listed in `EMAIL_BLACKLIST`
+(loaded from `server/EMAIL_BLACKLIST`, else `EMAIL_BLACKLIST` in the working directory; a missing
+file disables the check). The file has one entry per line: `domain` or `domain note` (only the first
+space-separated token is matched). Blank lines and lines starting with `#` are ignored, and the
+match is a case-sensitive suffix match on the host (`validateEmail` in `Api.hx`).
+
+Most of the file is a vendored snapshot of
+[disposable-email-domains](https://github.com/disposable-email-domains/disposable-email-domains/blob/main/disposable_email_blocklist.conf)
+(CC0), plus local entries (`smtp.dev`, OVH VPS). It is **not** synced automatically. To refresh it,
+replace the section below the `BELOW FROM ...` marker with the latest upstream file and keep the
+local entries above it.
+
+A wrongly listed domain is an upstream issue: check whether the current upstream blocklist still
+contains the domain, and report or PR it there first. Then sync the snapshot here. To disable a
+local entry without deleting it, start its line with `#`.
 
 ## Storage (`--data-dir`, default `server/data`)
 

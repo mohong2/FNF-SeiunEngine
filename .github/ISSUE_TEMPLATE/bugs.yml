@@ -1,50 +1,97 @@
-name: Bug report
-description: Report bugs with the engine here
+name: Bug Report
+description: "Report a bug in SeiunEngine. / 报告 SeiunEngine 的 Bug"
 labels: [bug]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug! 感谢反馈！
+
+        Before submitting, please search [existing issues](https://github.com/mohong2/FNF-SeiunEngine/issues?q=is%3Aissue) and read the [modding docs](https://github.com/mohong2/FNF-SeiunEngine/blob/main/Modding.md). If you changed the source, a mod or your settings, first check whether the bug still happens without those changes.
+        提交前请先搜索已有 issue 并阅读文档；如果改过源码、模组或设置，先确认去掉改动后问题是否还在。
+
+        Reports must be filled in by a human who reproduced the problem. Unverified / AI-generated reports may be closed. 报告必须由实际复现问题的人填写，未经核实的 AI 生成内容可能被直接关闭。
+
+        You can write in English or 中文。中英文都可以。
   - type: textarea
     id: description
     attributes:
-      label: "Describe your bug here."
+      label: "What happened? / 发生了什么？"
+      description: "A clear description of the bug. Drag screenshots or short videos into this box if useful. / 简明描述问题，可拖入截图或短视频。"
     validations:
       required: true
-
   - type: textarea
-    id: terminal
+    id: steps
     attributes:
-      label: "Command Prompt/Terminal logs (if existing)"
-      render: bash
+      label: "Steps to reproduce / 复现步骤"
+      description: "List the exact steps that trigger the bug. / 写清触发问题的具体步骤。"
+      placeholder: |
+        1. Launch the engine ...
+        2. Open ...
+        3. ...
     validations:
-      required: false
-
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: "Actual result vs expected result / 实际结果与预期结果"
+      description: "What happened, and what did you expect instead? / 实际发生了什么，本来应该怎样？"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: "Engine version or commit / 引擎版本或提交"
+      description: "Release tag, the contents of gitVersion.txt, or the commit hash for a source build. / 发布版号、gitVersion.txt 内容，或源码构建的 commit hash。"
+      placeholder: "0.2.2 / 7c45cb0"
+    validations:
+      required: true
   - type: dropdown
     id: modding
     attributes:
-      label: "Are you modding a build from source or with Lua?"
+      label: "How are you running the engine? / 运行方式"
       options:
-        - Lua
-        - Source
+        - "Prebuilt release (Lua modding) / 发布版（Lua 模组）"
+        - "Built from source / 自己编译源码"
     validations:
       required: true
-
   - type: dropdown
     id: btarget
     attributes:
-      label: "What is your build target?"
+      label: "Target platform / 目标平台"
       options:
-        - "Windows"
+        - "Windows (64-bit)"
+        - "Windows (32-bit)"
         - "Linux"
-        - "Mac"
+        - "macOS"
+        - "Android"
+        - "iOS"
         - "HTML5"
-        - "Flash/Air-based target"
-        - "Neko, HashLink, or other build system"
+        - "Neko / HashLink / other"
     validations:
       required: true
-
-  - type: input
+  - type: textarea
+    id: terminal
+    attributes:
+      label: "Logs or crash report / 日志或崩溃报告"
+      description: "Paste the complete log as text, not just a screenshot. For Android native crashes see https://github.com/mohong2/FNF-SeiunEngine/blob/main/docs/android-crash-reports.md . Write `None` if there are no logs. / 请粘贴完整文字日志，不要只发截图；安卓原生崩溃见 docs/android-crash-reports.md；没有日志就写 None。"
+      render: text
+    validations:
+      required: true
+  - type: textarea
     id: buildsummary
     attributes:
-      label: "Did you edit anything in this build? If so, mention or summarize your changes."
-      placeholder: "Yes, I edited ClientPrefs.data.hx and tried to add a new setting"
+      label: "Did you change the source, a mod, or your settings? If so, what? / 是否改过源码、模组或设置？改了什么？"
+      description: "Describe your changes as precisely as possible (what and where). If you changed nothing, write `None`. / 请尽量写清改了什么、改在哪里；什么都没改就写 None。"
+      placeholder: "None / 无，or e.g. source/ClientPrefs.hx: added a new setting"
     validations:
       required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: "Before submitting / 提交前确认"
+      options:
+        - label: "I searched existing issues and the docs. / 我已搜索过已有 issue 和文档。"
+          required: true
+        - label: "I can reproduce this on the latest build, or I attached the logs from the crash. / 我能在最新版本复现，或已附上崩溃日志。"
+          required: true

@@ -1,9 +1,32 @@
 name: Question
-description: Ask about something here.
+description: "Ask a general question about SeiunEngine. / 关于 SeiunEngine 的一般问题"
 labels: [question]
 body:
-  - type: textarea
+  - type: markdown
     attributes:
-      label: What is your question?
+      value: |
+        如果是使用或模组制作问题，请先看 [Modding.md](https://github.com/mohong2/FNF-SeiunEngine/blob/main/Modding.md)、[联机说明](https://github.com/mohong2/FNF-SeiunEngine/blob/main/docs/online-usage.md) 和[已有 issue](https://github.com/mohong2/FNF-SeiunEngine/issues?q=is%3Aissue)。需要排查故障请改用 "Help / Usage Question" 模板。
+
+        Please check [Modding.md](https://github.com/mohong2/FNF-SeiunEngine/blob/main/Modding.md), the [online guide](https://github.com/mohong2/FNF-SeiunEngine/blob/main/docs/online-usage.md) and [existing issues](https://github.com/mohong2/FNF-SeiunEngine/issues?q=is%3Aissue) first. If you need troubleshooting help, use the "Help / Usage Question" form instead.
+
+        English or 中文 both fine.
+  - type: textarea
+    id: question
+    attributes:
+      label: "Your question / 你的问题"
     validations:
       required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: "Context / 补充信息"
+      description: "Optional: engine version, platform, what you already checked. / 可选：版本、平台、已查过的资料。"
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: "Before submitting / 提交前确认"
+      options:
+        - label: "I searched existing issues and the docs. / 我已搜索过已有 issue 和文档。"
+          required: true

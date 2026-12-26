@@ -1,2 +1,17 @@
 blank_issues_enabled: false
-contact_links: []
+contact_links:
+  - name: "Read the docs / 阅读文档"
+    url: https://github.com/mohong2/FNF-SeiunEngine/blob/main/Modding.md
+    about: "Modding, Lua/HScript and scripting docs. / 模组制作与脚本说明"
+  - name: "Online & LAN guide / 联机说明"
+    url: https://github.com/mohong2/FNF-SeiunEngine/blob/main/docs/online-usage.md
+    about: "Accounts, dedicated server and LAN setup. / 账号、服务端与局域网联机"
+  - name: "Android crash reports / 安卓崩溃报告"
+    url: https://github.com/mohong2/FNF-SeiunEngine/blob/main/docs/android-crash-reports.md
+    about: "How to get logs and crash reports on Android. / 如何在安卓上获取日志和崩溃报告"
+  - name: "Search existing issues / 搜索已有 issue"
+    url: https://github.com/mohong2/FNF-SeiunEngine/issues?q=is%3Aissue
+    about: "Search before opening a new issue. / 新建前先搜一搜"
+  - name: "Issue guidelines / Issue 规则"
+    url: https://github.com/mohong2/FNF-SeiunEngine/blob/main/.github/CONTRIBUTING.md
+    about: "What gets accepted and what information to include. / 哪些会受理，以及需要提供什么信息"

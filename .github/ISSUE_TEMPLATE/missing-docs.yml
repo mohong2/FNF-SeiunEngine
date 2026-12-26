@@ -1,10 +1,33 @@
-name: Missing Documentation
-description: Ask for documentation if something is missing.
+name: Documentation Request
+description: "Point out documentation that is missing or unclear. / 指出文档缺失或说不清楚的地方"
 labels: [documentation]
 body:
-  - type: textarea
+  - type: markdown
     attributes:
-      label: What needs to be documented?
-      description: 'For example: "There is no page explaining how to create an Achievement!"'
+      value: |
+        文档主要在 [Modding.md](https://github.com/mohong2/FNF-SeiunEngine/blob/main/Modding.md) 和 [docs/](https://github.com/mohong2/FNF-SeiunEngine/tree/main/docs)。提交前请确认里面确实没有相关说明。
+
+        Docs live in [Modding.md](https://github.com/mohong2/FNF-SeiunEngine/blob/main/Modding.md) and the [docs folder](https://github.com/mohong2/FNF-SeiunEngine/tree/main/docs). Please check that the answer is not already there before filing.
+
+        English or 中文 both fine.
+  - type: input
+    id: location
+    attributes:
+      label: "Which file, page or section? / 哪个文件、页面或章节？"
+      description: "If you are not sure, write where you expected to find it. / 不知道具体位置就写你本来期望在哪找到。"
+      placeholder: "Modding.md › Lua API / docs/online-usage.md"
     validations:
       required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: "What is missing or unclear? / 缺了什么或哪里不清楚？"
+      description: "For example: \"There is no page explaining how to create an achievement.\" / 例如“没有说明如何创建成就”。"
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: "What should it cover? / 希望补充什么内容？"
+    validations:
+      required: false

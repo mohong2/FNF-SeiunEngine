@@ -1,43 +1,84 @@
-name: Help me!
-description: If you need help using the engine.
+name: Help / Usage Question
+description: "Ask for help using SeiunEngine. / 使用 SeiunEngine 时遇到问题，需要帮助"
 labels: [help wanted]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        需要引擎或模组制作方面的帮助？请先阅读这些文档：
+        - [Modding.md](https://github.com/mohong2/FNF-SeiunEngine/blob/main/Modding.md) — Lua / HScript 与模组制作说明
+        - [Online & LAN guide](https://github.com/mohong2/FNF-SeiunEngine/blob/main/docs/online-usage.md) — 联机、账号、服务端
+        - [Android crash reports](https://github.com/mohong2/FNF-SeiunEngine/blob/main/docs/android-crash-reports.md) — 安卓崩溃报告
+
+        For usage help, read [Modding.md](https://github.com/mohong2/FNF-SeiunEngine/blob/main/Modding.md) and the [online / LAN guide](https://github.com/mohong2/FNF-SeiunEngine/blob/main/docs/online-usage.md) first. This form is for usage help, not bug reports — if something is broken in the engine, use the Bug Report form instead. 这个模板用于使用求助；如果是引擎本身的 Bug，请改用 Bug Report。
+
+        Fill in every required field. 请填写所有必填项。English or 中文 both fine.
   - type: textarea
     id: description
     attributes:
-      label: "Describe your problem here."
+      label: "What do you need help with? / 遇到了什么问题？"
+      description: "Describe the problem, including any error messages. Drag screenshots/videos here if useful. / 描述遇到的问题和报错信息，可拖入截图或视频。"
     validations:
       required: true
-
+  - type: textarea
+    id: tried
+    attributes:
+      label: "What have you tried? / 已经尝试过什么？"
+      description: "Which docs did you read, which settings did you change, what did you test? Write `None` if nothing yet. / 看过哪些文档、改过什么设置、试过什么；还没试就写 None。"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: "Engine version or commit / 引擎版本或提交"
+      description: "Release tag, the contents of gitVersion.txt, or the commit hash for a source build. / 发布版号、gitVersion.txt 内容，或源码构建的 commit hash。"
+      placeholder: "0.2.2 / 7c45cb0"
+    validations:
+      required: true
   - type: dropdown
     id: modding
     attributes:
-      label: "Are you modding a build from source or with Lua?"
+      label: "How are you running the engine? / 运行方式"
       options:
-        - Lua
-        - Source
+        - "Prebuilt release (Lua modding) / 发布版（Lua 模组）"
+        - "Built from source / 自己编译源码"
     validations:
       required: true
-
   - type: dropdown
     id: btarget
     attributes:
-      label: "What is your build target?"
+      label: "Target platform / 目标平台"
       options:
-        - "Windows x64"
-        - "Windows x86/x32"
+        - "Windows (64-bit)"
+        - "Windows (32-bit)"
         - "Linux"
-        - "Mac"
-        - "HTML5/Browser"
-        - "Flash/Air-based target"
-        - "Neko, HashLink, or other build system"
+        - "macOS"
+        - "Android"
+        - "iOS"
+        - "HTML5"
+        - "Neko / HashLink / other"
     validations:
       required: true
-
-  - type: input
+  - type: textarea
+    id: terminal
+    attributes:
+      label: "Logs / 日志"
+      description: "Paste the complete log as text, not just a screenshot. Write `None` if there are no logs. / 请粘贴完整文字日志，不要只发截图；没有日志就写 None。"
+      render: text
+    validations:
+      required: true
+  - type: textarea
     id: buildsummary
     attributes:
-      label: "Did you edit anything in this build? If so, mention or summarize your changes."
-      placeholder: "Yes, I edited ClientPrefs.data.hx and tried to add a new setting"
+      label: "Did you change the source or a mod? / 是否改过源码或模组？"
+      description: "Describe your changes as precisely as possible, or write `None`. / 写清改动，没有就写 None。"
+      placeholder: "None / 无"
     validations:
-      required: false
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: "Before submitting / 提交前确认"
+      options:
+        - label: "I searched existing issues and read the docs linked above. / 我已搜索过已有 issue，并看过上面链接的文档。"
+          required: true
