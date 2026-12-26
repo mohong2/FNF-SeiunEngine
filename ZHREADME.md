@@ -32,6 +32,19 @@ SeiunEngine（星云引擎，前身为 MohongEngine）是由 mo_hong 开发的 F
 
 完整的开发历史请见[更新日志](CHANGELOG_SeiunEngine.md)。
 
+## 鸣谢引擎
+
+本引擎也难免会有不足之处。这些引擎为本引擎提供了宝贵的参考，他们做得真的很出色。谢谢每一位愿意分享思路与经验的朋友，也谢谢 FNF 引擎社区一直以来的支持。
+
+- **[Psych Engine 0.6.3](https://github.com/ShadowMario/FNF-PsychEngine/tree/0.6.3) / [0.7.3](https://github.com/ShadowMario/FNF-PsychEngine/tree/0.7.3) / [1.0.4](https://github.com/ShadowMario/FNF-PsychEngine/tree/1.0.4)**（Shadow Mario 与 Psych Engine 团队）—— 0.6.3 是本引擎的基础；0.7.3 与 1.0.4 的源码是兼容层的主要参考。
+- **[H-Slice](https://github.com/Moxie-FNF-stuff/H-Slice)**（HRK.EXEX）—— Note 性能优化参考：离屏剔除、对象池复用、批量跳过、快速排序、Botplay 读数与批量结算等，部分脚本函数签名也有参考（如 `addWiggleEffect`）。
+- **[JS Engine](https://github.com/JordanSantiagoYT/FNF-JS-Engine)**（Jordan Santiago）—— Note 性能优化参考。
+- **[Funkin-Psych-Online](https://github.com/Snirozu/Funkin-Psych-Online)**（Snirozu）—— 联机菜单 UI、房间与协议模型、服务端房间语义参考。
+- **[NovaFlare Engine](https://github.com/NovaFlare-Engine-Concentration/FNF-NovaFlare-Engine)**（NF Beihu 与 NovaFlare 团队）—— 移动端 shader 转换与键盘显示（小键盘）参考。
+- **[Codename Engine](https://github.com/CodenameCrew/CodenameEngine)**（CodenameCrew）—— 模组格式、`stateReplacements`/`substateReplacements` 与 CNE 谱面导入/导出参考。
+- **[FNF-PsychEngine-EK（Extra Keys）](https://github.com/FunkinExtraKeys/FNF-PsychEngine-EK)**（Funkin' Extra Keys Team）—— Extra Keys 多键支持（1K–18K）与 `EKData` 键位/布局数据参考。
+- **[Leather Engine](https://github.com/Leather128/LeatherEngine)**（Leather128）—— 判定系统参考：Leather Engine 判定预设与判定窗口、Marvelous 判定、打击音效与 FC 徽章等。
+
 ## 功能特性
 
 ### 性能与渲染
@@ -201,6 +214,8 @@ lime build ios -arm64
 | <img src="assets/preload/images/credits/keoiki.png" width="64" /> | **Keoiki** |
 | <img src="assets/preload/images/credits/smokey.png" width="64" /> | **Smokey** |
 | <img src="assets/preload/images/credits/nebula.png" width="64" /> | **Nebula the Zorua** |
+
+**引擎：** [Psych Engine](https://github.com/ShadowMario/FNF-PsychEngine)・[H-Slice](https://github.com/Moxie-FNF-stuff/H-Slice)・[JS Engine](https://github.com/JordanSantiagoYT/FNF-JS-Engine)・[Funkin-Psych-Online](https://github.com/Snirozu/Funkin-Psych-Online)・[NovaFlare Engine](https://github.com/NovaFlare-Engine-Concentration/FNF-NovaFlare-Engine)・[Codename Engine](https://github.com/CodenameCrew/CodenameEngine)・[FNF-PsychEngine-EK（Extra Keys）](https://github.com/FunkinExtraKeys/FNF-PsychEngine-EK)・[Leather Engine](https://github.com/Leather128/LeatherEngine)
 
 ## 许可证
 

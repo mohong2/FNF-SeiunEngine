@@ -32,6 +32,19 @@ SeiunEngine (formerly known as MohongEngine) is a Friday Night Funkin' engine de
 
 For the complete development history, see the [changelog](CHANGELOG_SeiunEngine.md).
 
+## Referenced Engines
+
+This engine inevitably has its shortcomings. These engines provided valuable references for it, and they truly did an outstanding job. Thank you to everyone willing to share their ideas and experience, and thanks to the FNF engine community for its continued support.
+
+- **[Psych Engine 0.6.3](https://github.com/ShadowMario/FNF-PsychEngine/tree/0.6.3) / [0.7.3](https://github.com/ShadowMario/FNF-PsychEngine/tree/0.7.3) / [1.0.4](https://github.com/ShadowMario/FNF-PsychEngine/tree/1.0.4)** (Shadow Mario and the Psych Engine team) — 0.6.3 is this engine's base; the 0.7.3 and 1.0.4 sources were the main references for the compatibility layer.
+- **[H-Slice](https://github.com/Moxie-FNF-stuff/H-Slice)** (HRK.EXEX) — note-performance reference: off-screen culling, object pooling, batch skipping, fast note sorting, Botplay readouts and batched resolution, etc.; some script function signatures were also referenced (e.g. `addWiggleEffect`).
+- **[JS Engine](https://github.com/JordanSantiagoYT/FNF-JS-Engine)** (Jordan Santiago) — note-performance reference.
+- **[Funkin-Psych-Online](https://github.com/Snirozu/Funkin-Psych-Online)** (Snirozu) — reference for the online menu UI, room/protocol model, and server-side room semantics.
+- **[NovaFlare Engine](https://github.com/NovaFlare-Engine-Concentration/FNF-NovaFlare-Engine)** (NF Beihu and the NovaFlare team) — reference for mobile shader conversion and the keyboard display (mini keyboard).
+- **[Codename Engine](https://github.com/CodenameCrew/CodenameEngine)** (CodenameCrew) — reference for the mod format, `stateReplacements`/`substateReplacements`, and CNE chart import/export.
+- **[FNF-PsychEngine-EK (Extra Keys)](https://github.com/FunkinExtraKeys/FNF-PsychEngine-EK)** (Funkin' Extra Keys Team) — reference for Extra Keys multi-key support (1K–18K) and its `EKData` key/layout data.
+- **[Leather Engine](https://github.com/Leather128/LeatherEngine)** (Leather128) — reference for the judgment system: the Leather Engine preset and timing windows, Marvelous judgments, hit sounds, and FC badges.
+
 ## Features
 
 ### Performance & Rendering
@@ -201,6 +214,8 @@ For full instructions see [`docs/online-usage.md`](docs/online-usage.md); the wi
 | <img src="assets/preload/images/credits/keoiki.png" width="64" /> | **Keoiki** |
 | <img src="assets/preload/images/credits/smokey.png" width="64" /> | **Smokey** |
 | <img src="assets/preload/images/credits/nebula.png" width="64" /> | **Nebula the Zorua** |
+
+**Engines:** [Psych Engine](https://github.com/ShadowMario/FNF-PsychEngine)・[H-Slice](https://github.com/Moxie-FNF-stuff/H-Slice)・[JS Engine](https://github.com/JordanSantiagoYT/FNF-JS-Engine)・[Funkin-Psych-Online](https://github.com/Snirozu/Funkin-Psych-Online)・[NovaFlare Engine](https://github.com/NovaFlare-Engine-Concentration/FNF-NovaFlare-Engine)・[Codename Engine](https://github.com/CodenameCrew/CodenameEngine)・[FNF-PsychEngine-EK (Extra Keys)](https://github.com/FunkinExtraKeys/FNF-PsychEngine-EK)・[Leather Engine](https://github.com/Leather128/LeatherEngine)
 
 ## License
 
