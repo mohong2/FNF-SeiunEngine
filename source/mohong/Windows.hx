@@ -50,7 +50,10 @@ enum abstract DialogType(Int) {
 class Windows
 {
 	/**
-	 * Dark title bar (DWM 19/20).
+	 * Title bar theme: dark frame with a deep cyan-blue caption and cyan-blue
+	 * title text (DWM 19/20 for the dark frame, 35/36 for the caption/text
+	 * colours). The colour attributes only exist on Windows 11; older Windows
+	 * rejects them, leaving the dark frame from 19/20 in place.
 	 * No-op off Windows.
 	 */
 	public static function enableDarkMode():Void
@@ -71,6 +74,12 @@ class Windows
 						BOOL useDarkMode = 1;
 						DwmSetWindowAttribute(hwnd, 20, &useDarkMode, sizeof(useDarkMode));
 						DwmSetWindowAttribute(hwnd, 19, &useDarkMode, sizeof(useDarkMode));
+						// 深色为主、青蓝点缀：底色 #0C1F27，文字 #5AD7FA（引擎启动画面的
+						// 青色）。不设描边，避免抢眼。COLORREF 是 0x00BBGGRR（不是 0xRRGGBB）。
+						COLORREF captionColor = 0x00271F0C;
+						DwmSetWindowAttribute(hwnd, 35, &captionColor, sizeof(captionColor));
+						COLORREF captionTextColor = 0x00FAD75A;
+						DwmSetWindowAttribute(hwnd, 36, &captionTextColor, sizeof(captionTextColor));
 					}
 				}
 				FreeLibrary(dwmapi);
