@@ -636,6 +636,51 @@ class Note extends FlxSprite implements NoteSplashOwner {
         return frameHeight;
     }
 
+    /** 当前帧可见内容在帧坐标系里的横向中心；裁剪帧的 frameX/frameY 已体现在 offset 中。 */
+    static function frameContentCenterX(f:FlxFrame):Float
+    {
+        if (f == null || f.frame == null) return 0;
+        var contentW:Float = (f.angle == FlxFrameAngle.ANGLE_0) ? f.frame.width : f.frame.height;
+        return f.offset.x + contentW * 0.5;
+    }
+
+    /**
+     * 长条尾/身要对齐的是同一轨道的箭头帧，而不是图集首帧。
+     * 模组图集常把 hold end 放在最前面（例如 GlitchNotesPBF.xml），此时首帧只有
+     * 50px 宽，而箭头帧是 154~157px；按首帧宽度计算偏移会让箭头和长条错开半个箭头宽。
+     */
+    function arrowFrameContentCenterX():Float
+    {
+        var arrowName:String = colArray[baseTex()] + 'Scroll';
+        var anim = (animation != null) ? animation.getByName(arrowName) : null;
+        if (anim != null && anim.frames != null && anim.frames.length > 0 && frames != null)
+        {
+            var idx:Int = anim.frames[0];
+            if (idx >= 0 && idx < frames.frames.length)
+            {
+                var f:FlxFrame = frames.frames[idx];
+                if (f != null) return frameContentCenterX(f);
+            }
+        }
+        // 仅长条帧的异常图集：没有箭头可参照时保持长条自身居中。
+        return frameContentCenterX(frame);
+    }
+
+    /** 已应用到 offsetX 的长条几何居中量；换帧/换材质时先撤销旧值再加新值。 */
+    var sustainFrameOffsetX:Float = 0;
+
+    /**
+     * 让长条可见内容的横向中心与同一轨道的箭头一致。
+     * 只修改几何部分，谱面/Lua 写入的 offsetX 保持不变。像素阶段仍走原版固定偏移。
+     */
+    function syncSustainFrameOffset():Void
+    {
+        if (!isSustainNote || PlayState.isPixelStage) return;
+        var desired:Float = (arrowFrameContentCenterX() - frameContentCenterX(frame)) * scale.x;
+        offsetX += desired - sustainFrameOffsetX;
+        sustainFrameOffsetX = desired;
+    }
+
     /**
      * 多k: 中途切换 k 值时, 实时重置该 Note 的缩放大小以匹配新的 k 值布局。
      * 保留该 Note 生成时的 mania 快照 (判定/轨道不变), 仅重算视觉缩放,
@@ -685,6 +730,7 @@ class Note extends FlxSprite implements NoteSplashOwner {
             }
         }
         updateHitbox();
+        if (isSustainNote && !PlayState.isPixelStage) syncSustainFrameOffset();
         // 换 k 后轨道颜色/基底纹理可能变化, 重新应用颜色
         if (applyLaneColorShader && colorSwap != null && noteData > -1)
             applyLaneColor();
@@ -992,6 +1038,9 @@ class Note extends FlxSprite implements NoteSplashOwner {
             x += swagWidth * noteData;
             if(!skipTexture && !isSustainNote && noteData > -1) {
                 animation.play(colArray[baseTex()] + 'Scroll');
+                // 换到箭头帧后刷新命中框。图集首帧是 hold end 时, 旧宽高锚点会让箭头
+                // 向/下偏移半个箭头；这里与 StrumNote 的箭头帧锚点保持一致。
+                if (frame != null) updateHitbox();
             }
         }
 
@@ -1004,11 +1053,14 @@ class Note extends FlxSprite implements NoteSplashOwner {
             isSustainEnd = true;
             if(ClientPrefs.data.downScroll) flipY = true;
 
-            offsetX += width / 2;
             copyAngle = false;
+            // 像素阶段保留 0.6.3 的像素偏移；非像素用箭头帧可见中心对齐，
+            // 不再依赖图集第一帧恰好是箭头帧。
+            if(PlayState.isPixelStage) offsetX += width / 2;
             animation.play(colArray[baseTex()] + 'holdend');
             updateHitbox();
-            offsetX -= width / 2;
+            if(PlayState.isPixelStage) offsetX -= width / 2;
+            else syncSustainFrameOffset();
             if(PlayState.isPixelStage) offsetX += 30 * Note.getManiaScale(mania);
 
             if(prevNote.isSustainNote) {
@@ -1025,6 +1077,7 @@ class Note extends FlxSprite implements NoteSplashOwner {
                     prevNote.scale.y += (2.0 / prevNote.sustainContentHeight());
                 }
                 prevNote.updateHitbox();
+                if(!PlayState.isPixelStage) prevNote.syncSustainFrameOffset();
             }
             if(PlayState.isPixelStage) {
                 scale.y *= PlayState.daPixelZoom;
@@ -1078,6 +1131,8 @@ class Note extends FlxSprite implements NoteSplashOwner {
         scale.set(1, 1);
         offset.set(0, 0);
         origin.set(0, 0);
+        offsetX = 0;
+        sustainFrameOffsetX = 0;
         flipX = false;
         flipY = false;
         angle = 0;
@@ -1197,6 +1252,7 @@ class Note extends FlxSprite implements NoteSplashOwner {
         gfNote = false;
         doOppStuff = false;
         lastNoteOffsetXForPixelAutoAdjusting = 0;
+        sustainFrameOffsetX = 0;
         _animCacheKey = null;
 
         // ── release render resources (keep the FlxSprite structure) ──
@@ -1379,10 +1435,15 @@ class Note extends FlxSprite implements NoteSplashOwner {
         // 直接写底层字段, 否则会再次触发 set_texture 造成递归重载。
         var provenance:String = directVariant ? ('__direct__' + blahblah) : texture;
         @:bypassAccessor this.texture = provenance;
-        if(animName != null) animation.play(animName, true);
+        if(animName != null) {
+            animation.play(animName, true);
+            updateHitbox();
+            if(isSustainNote && !PlayState.isPixelStage) syncSustainFrameOffset();
+        }
         if(inEditor) {
             setGraphicSize(ChartingState.GRID_SIZE, ChartingState.GRID_SIZE);
             updateHitbox();
+            if(isSustainNote && !PlayState.isPixelStage) syncSustainFrameOffset();
         }
         // 脚本显式传入非默认纹理 -> 关闭多k 调色 (模组自定义 Note 不着色)
         if (texture.length > 0 && texture != 'NOTE_assets')
@@ -1522,6 +1583,7 @@ class Note extends FlxSprite implements NoteSplashOwner {
         offsetX = chartNoteData.offsetX;
         offsetY = chartNoteData.offsetY;
         lastNoteOffsetXForPixelAutoAdjusting = 0; // Reset on reuse so pixel sustain X never accumulates.
+        sustainFrameOffsetX = 0;
         offsetAngle = 0;
         copyX = true;
         copyY = true;
@@ -1637,13 +1699,14 @@ class Note extends FlxSprite implements NoteSplashOwner {
             multAlpha = 0.6;
             if(!chartNoteData.hitsoundDisabled) hitsoundDisabled = true;
             if(ClientPrefs.data.downScroll) flipY = true;
-            offsetX += width / 2;
             copyAngle = false;
+            if(PlayState.isPixelStage) offsetX += width / 2;
 
             var animToPlay:String = colArray[b] + (chartNoteData.isSustainEnd ? 'holdend' : 'hold');
             animation.play(animToPlay);
             updateHitbox();
-            offsetX -= width / 2;
+            if(PlayState.isPixelStage) offsetX -= width / 2;
+            else syncSustainFrameOffset();
 
             if(!chartNoteData.isSustainEnd) {
                 if(PlayState.instance != null) {
@@ -1670,6 +1733,7 @@ class Note extends FlxSprite implements NoteSplashOwner {
         } else {
             earlyHitMult = 1;
             animation.play(colArray[b] + 'Scroll');
+            updateHitbox();
             if(!copyAngle) copyAngle = true;
         }
          // Visibility (don't override alpha set above)

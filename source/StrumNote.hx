@@ -61,6 +61,9 @@ class StrumNote extends FlxSprite
 	}
 
 	private var player:Int;
+	/** 箭头帧的渲染宽高锚点（缩放后）；width/height 仍保留给布局与脚本兼容。 */
+	private var anchorWidth:Float = 0;
+	private var anchorHeight:Float = 0;
 
 	public var texture(default, set):String = null;
 	private function set_texture(value:String):String {
@@ -122,6 +125,8 @@ class StrumNote extends FlxSprite
 	{
 		var lastAnim:String = null;
 		if(animation.curAnim != null) lastAnim = animation.curAnim.name;
+		anchorWidth = 0;
+		anchorHeight = 0;
 
 		// Note skin selection: append the chosen noteSkin to the texture name when the file exists.
 		// Same order as Note.reloadNote: try the direct suffix first (legacy NOTE_assets-<skin> /
@@ -171,6 +176,31 @@ class StrumNote extends FlxSprite
 		}
 		updateHitbox();
 
+		// 模组图集可能把 hold end/hold piece 放在最前面（GlitchNotesPBF.xml、ItsTurnNote.xml 都是如此）。
+		// 此时 setGraphicSize 读到的 width 是长条帧宽度，直接拿它当箭头居中锚点会让受体
+		// 向左上收缩，音符箭头却仍按自己的箭头帧绘制 —— 在画面上就是箭头相对长条偏右偏下。
+		// 这里记录 static 箭头帧的缩放后尺寸；alignToAnchor() 之后按这个锚点
+		// 对齐 press/confirm 等不同大小的帧，箭头仍围绕同一个轨道中心变化。
+		if (!PlayState.isPixelStage && frames != null)
+		{
+			var staticAnim = animation.getByName('static');
+			if (staticAnim != null && staticAnim.frames != null && staticAnim.frames.length > 0)
+			{
+				var staticFrame = frames.frames[staticAnim.frames[0]];
+				if (staticFrame != null)
+				{
+					anchorWidth = Math.abs(scale.x) * staticFrame.sourceSize.x;
+					anchorHeight = Math.abs(scale.y) * staticFrame.sourceSize.y;
+				}
+			}
+		}
+		if (anchorWidth <= 0 || anchorHeight <= 0)
+		{
+			anchorWidth = width;
+			anchorHeight = height;
+		}
+		alignToAnchor();
+
 		// 0.7.3 atlases: noteSkins/* white textures are tinted by the RGB shader, otherwise ColorSwap.
 		useRgbColor = (loadSkin != null && loadSkin.startsWith('noteSkins/'));
 		if (rgbShader != null)
@@ -218,8 +248,7 @@ class StrumNote extends FlxSprite
 
 	public function playAnim(anim:String, ?force:Bool = false) {
 		animation.play(anim, force);
-		centerOffsets();
-		centerOrigin();
+		alignToAnchor();
 		if (useRgbColor) {
 			// 0.7.3 atlas: 'static' shows the raw white texture, press/confirm are tinted by the RGB palette.
 			rgbShader.enabled = (animation.curAnim != null && animation.curAnim.name != 'static');
@@ -236,6 +265,16 @@ class StrumNote extends FlxSprite
 			}
 		}
 		refreshSwapShader();
+	}
+
+	/** 用 static 箭头帧的缩放后锚点居中，press/confirm 换帧时轨道中心不会跟着变。 */
+	function alignToAnchor():Void
+	{
+		var targetW:Float = (anchorWidth > 0) ? anchorWidth : width;
+		var targetH:Float = (anchorHeight > 0) ? anchorHeight : height;
+		offset.x = (frameWidth - targetW) * 0.5;
+		offset.y = (frameHeight - targetH) * 0.5;
+		centerOrigin();
 	}
 
 	/**
