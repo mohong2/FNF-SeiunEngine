@@ -142,6 +142,10 @@ import sys.io.Process;
 	public var checkForUpdates:Bool = true;
 	public var checkForPrereleases:Bool = false;
 	public var comboStacking = false;
+	/**
+	 * UI language. On an install that has no saved value this starts as the system
+	 * language (see loadPrefs()); afterwards the stored value is always the player's choice.
+	 */
 	public var language:String = "English";
 	public var oldmodsmenu:Bool = false;
 	public var sidehud:Bool = true;
@@ -1107,6 +1111,21 @@ class ClientPrefs {
 		for (key in Reflect.fields(data))
 			if (key != 'gameplaySettings' && Reflect.hasField(FlxG.save.data, key))
 				Reflect.setField(data, key, Reflect.field(FlxG.save.data, key));
+
+		// First launch of a brand-new install: no language has ever been saved, so start
+		// from the system language. Writing it back immediately makes this a one-time
+		// decision -- from then on the stored value is the player's own choice and is
+		// never re-derived from the system locale, even if the device language changes.
+		// (SUtil.ensureAndroidLanguageLoaded() uses the same detection for the dialogs
+		// shown before this point in Main.)
+		var savedLanguage:Dynamic = Reflect.field(FlxG.save.data, 'language');
+		if (savedLanguage == null || Std.string(savedLanguage).length == 0)
+		{
+			var firstRunLanguage:String = backend.SystemLanguage.detect();
+			data.language = firstRunLanguage;
+			Reflect.setField(FlxG.save.data, 'language', firstRunLanguage);
+			FlxG.save.flush();
+		}
 
 		// Lab-only overrides (probe builds). No effect when the variables are unset.
 		#if sys

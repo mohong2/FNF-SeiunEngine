@@ -41,7 +41,7 @@ class SUtil
 		try
 		{
 			flixel.FlxG.save.bind('funkin', 'ninjamuffin99');
-			var savedLang:String = 'English';
+			var savedLang:String = null;
 			if (flixel.FlxG.save.data != null && Reflect.hasField(flixel.FlxG.save.data, 'language'))
 			{
 				var langVal:Dynamic = Reflect.field(flixel.FlxG.save.data, 'language');
@@ -49,7 +49,10 @@ class SUtil
 					savedLang = Std.string(langVal);
 			}
 			if (savedLang == null || savedLang.length == 0)
-				savedLang = 'English';
+				// No saved language yet: this is the first launch of a new install, so use
+				// the system language for these early popups as well. ClientPrefs.loadPrefs()
+				// persists the same choice once the game's startup reaches it.
+				savedLang = backend.SystemLanguage.detect();
 			Language.load(savedLang);
 		}
 		catch (e:Dynamic) {}
