@@ -9722,6 +9722,7 @@ if (CompatEngine.isModern() && hasActiveScripts()) {
 					{
 						if (!daNote.culled)
 						{
+							daNote.cullPrevVisible = daNote.visible;
 							daNote.culled = true;
 							daNote.visible = false;
 							daNote.active = false;
@@ -9737,7 +9738,9 @@ if (CompatEngine.isModern() && hasActiveScripts()) {
 		if (daNote.culled)
 		{
 			daNote.culled = false;
-			daNote.visible = true;
+			// Restore the visibility the note had when it was parked, not always true: a note hidden by a
+			// script (unspawnNotes visible=false) must stay hidden after it scrolls back into range.
+			daNote.visible = daNote.cullPrevVisible;
 			daNote.active = true;
 			_culledCount--;
 		}

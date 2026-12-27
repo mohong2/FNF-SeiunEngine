@@ -434,6 +434,14 @@ class Note extends FlxSprite implements NoteSplashOwner {
      */
     public var culled:Bool = false;
 
+    /**
+     * 0.6.3/0.7.3 compatibility: visibility the note had before the engine culled it off-screen.
+     * The cull park only forces visible=false while the note is out of range (see PlayState.updateDaNote);
+     * on unpark the note must return to this value, not unconditionally to true, or a note a script hid
+     * on unspawnNotes (visible=false) would pop back into view as soon as it scrolled into range.
+     */
+    public var cullPrevVisible:Bool = true;
+
     public var animSuffix:String = '';
     public var gfNote:Bool = false;
     public var earlyHitMult:Float = 0.5;
@@ -1138,6 +1146,8 @@ class Note extends FlxSprite implements NoteSplashOwner {
         angle = 0;
         alpha = 1;
         visible = true;
+        culled = false;
+        cullPrevVisible = true;
         color = 0xFFFFFFFF;
         velocity.set(0, 0);
         acceleration.set(0, 0);
@@ -1224,6 +1234,7 @@ class Note extends FlxSprite implements NoteSplashOwner {
         sourceIndex = -1;
         pooled = false;
         culled = false;
+        cullPrevVisible = true;
         visible = true;
         spawned = false;
         wasGoodHit = false;
@@ -1749,8 +1760,14 @@ class Note extends FlxSprite implements NoteSplashOwner {
             offsetX += 30 * Note.getManiaScale(mania);
         }
 
-        if(!mustPress) visible = ClientPrefs.data.opponentStrums;
-        else if(!visible) visible = true;
+        // 0.6.3/0.7.3 compatibility: a script can hide a note by writing visible=false on its
+        // unspawnNotes row (charts.lua in the-uprising and many other mods do exactly that). Upstream
+        // unspawnNotes holds the actual Note objects, so the flag survives into gameplay. Here the Note
+        // is rebuilt from PreloadedChartNote, so an explicit false must win over both the opponent-notes
+        // preference and the default-visible rule; only notes the script did not hide fall back to them.
+        if(!chartNoteData.visible) visible = false;
+        else if(!mustPress) visible = ClientPrefs.data.opponentStrums;
+        else visible = true;
     }
 
     inline public function followStrum(strum:StrumNote, songSpeed:Float):Void {
