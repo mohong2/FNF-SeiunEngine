@@ -279,3 +279,358 @@ jobs:
           prerelease: ${{ env.IS_PRERELEASE }}
           body_path: release_body.md
           files: dist/*
+
+  summary:
+    name: Build Summary
+    needs: [prepare, linux, windows, macos, android, ios, create-release]
+    # Always run, even when a build leg failed and create-release was skipped:
+    # the run page should still explain what failed and preview the release
+    # announcement without touching a Release.
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Best effort: a broken summary must not change the build's conclusion.
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Tags and history are needed for the same previous-formal-release
+          # lookup the publish step performs (Full Changelog preview).
+          fetch-depth: 0
+
+      - name: Write build summary
+        id: summary
+        if: always()
+        shell: bash
+        # A rendering failure must not hide the result: the next step writes a
+        # minimal fallback summary from the needs context.
+        continue-on-error: true
+        env:
+          CUSTOM_NOTES: ${{ inputs.custom_notes }}
+          PUBLISH_INPUT: ${{ inputs.publish }}
+          PREPARE_VERSION: ${{ needs.prepare.outputs.version_name }}
+          PREPARE_COMMIT: ${{ needs.prepare.outputs.commit_sha }}
+          PREPARE_RESULT: ${{ needs.prepare.result }}
+          LINUX_RESULT: ${{ needs.linux.result }}
+          WINDOWS_RESULT: ${{ needs.windows.result }}
+          MACOS_RESULT: ${{ needs.macos.result }}
+          ANDROID_RESULT: ${{ needs.android.result }}
+          IOS_RESULT: ${{ needs.ios.result }}
+          RELEASE_RESULT: ${{ needs.create-release.result }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          RUNDIR="${{ runner.temp }}/build-summary"
+          SUMMARY="$RUNDIR/summary.md"
+          mkdir -p "$RUNDIR"
+          rm -f "$SUMMARY"
+
+          VERSION="$PREPARE_VERSION"
+          if [ -z "$VERSION" ] && [ -f Project.xml ]; then
+            VERSION="$(sed -n 's/.*<app[^>]*version="\([0-9][0-9A-Za-z._-]*\)".*/\1/p' Project.xml | head -n1)"
+          fi
+          COMMIT="$PREPARE_COMMIT"
+          if [ -z "$COMMIT" ]; then
+            COMMIT="$(git rev-parse --short HEAD 2>/dev/null || true)"
+          fi
+          PUBLISH="${PUBLISH_INPUT:-release}"
+          TAG=""
+          if [ -n "$VERSION" ]; then TAG="v$VERSION"; fi
+          RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
+          status_label() {
+            case "${1:-}" in
+              success) printf '%s' "成功 / success" ;;
+              failure) printf '%s' "失败 / failure" ;;
+              cancelled) printf '%s' "已取消 / cancelled" ;;
+              skipped) printf '%s' "跳过 / skipped" ;;
+              timed_out) printf '%s' "超时 / timed_out" ;;
+              action_required) printf '%s' "需要处理 / action required" ;;
+              startup_failure) printf '%s' "启动失败 / startup failure" ;;
+              "") printf '%s' "未知 / unknown" ;;
+              *) printf '%s' "$1" ;;
+            esac
+          }
+
+          OVERALL="构建成功，全部平台 job 均成功。"
+          if [ "$PREPARE_RESULT" != "success" ]; then
+            OVERALL="版本解析 / prepare 未成功，构建未完成。"
+          elif [ "$LINUX_RESULT" != "success" ] || [ "$WINDOWS_RESULT" != "success" ] || [ "$MACOS_RESULT" != "success" ] || [ "$ANDROID_RESULT" != "success" ] || [ "$IOS_RESULT" != "success" ]; then
+            failed=""
+            [ "$LINUX_RESULT" = "success" ] || failed="$failed Linux x64、"
+            [ "$WINDOWS_RESULT" = "success" ] || failed="$failed Windows x64、"
+            [ "$MACOS_RESULT" = "success" ] || failed="$failed macOS Build、"
+            [ "$ANDROID_RESULT" = "success" ] || failed="$failed Android Build、"
+            [ "$IOS_RESULT" = "success" ] || failed="$failed iOS Device、"
+            failed="${failed# }"
+            failed="${failed%、}"
+            OVERALL="构建未成功：$failed。"
+          fi
+
+          if [ "$PUBLISH" = "none" ]; then
+            RELEASE_TEXT='未请求发布（`publish: none`），本次运行不会创建 GitHub Release。'
+          elif [ "$RELEASE_RESULT" = "success" ] && [ -n "$TAG" ]; then
+            RELEASE_TEXT="已发布 Release：[$TAG]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG)。"
+          elif [ "$RELEASE_RESULT" = "success" ]; then
+            RELEASE_TEXT="已发布 Release。"
+          elif [ "$RELEASE_RESULT" = "skipped" ]; then
+            RELEASE_TEXT='未执行（`Create Release` 被跳过：前置构建未成功或条件不满足）。'
+          elif [ -z "$RELEASE_RESULT" ]; then
+            RELEASE_TEXT='发布结果未知（缺少 `create-release` 的 `needs` 结果）。'
+          else
+            RELEASE_TEXT="发布失败，见下方失败处理 / Failure handling。"
+          fi
+
+          {
+            printf '# SeiunEngine%s · 构建摘要 / Build Summary\n\n' "${VERSION:+ v$VERSION}"
+            printf '运行 [#%s](%s) · 分支 `%s` · 提交 `%s` · 触发 `%s` · 发布模式 `%s`\n\n' "$GITHUB_RUN_ID" "$RUN_URL" "$GITHUB_REF_NAME" "${COMMIT:-unknown}" "$GITHUB_EVENT_NAME" "$PUBLISH"
+            printf '**总体结果 / Overall**: %s\n\n' "$OVERALL"
+            printf '**发布 / Release**: %s\n\n' "$RELEASE_TEXT"
+          } > "$SUMMARY"
+
+          FAILED_FILE="$RUNDIR/failed.tsv"
+          : > "$FAILED_FILE"
+          add_failed_row() {
+            case "${2:-}" in
+              success|skipped|"") return 0 ;;
+            esac
+            printf '| %s | %s | [运行页](%s) |\n' "$1" "$(status_label "$2")" "$RUN_URL" >> "$FAILED_FILE"
+          }
+          add_failed_row "版本解析 / prepare" "$PREPARE_RESULT"
+          add_failed_row "Linux x64" "$LINUX_RESULT"
+          add_failed_row "Windows x64" "$WINDOWS_RESULT"
+          add_failed_row "macOS Build" "$MACOS_RESULT"
+          add_failed_row "Android Build" "$ANDROID_RESULT"
+          add_failed_row "iOS Device" "$IOS_RESULT"
+          if [ "$PUBLISH" != "none" ]; then
+            add_failed_row "Create Release" "$RELEASE_RESULT"
+          fi
+          if [ -s "$FAILED_FILE" ]; then
+            {
+              echo "## 失败处理 / Failure handling"
+              echo
+              echo "以下阶段未成功："
+              echo
+              echo "| 阶段 / 平台 | 结果 | 日志 |"
+              echo "|---|---|---|"
+              cat "$FAILED_FILE"
+              echo
+              if [ "$PREPARE_RESULT" != "success" ]; then
+                echo '- 版本解析失败时先检查 `Project.xml` 的 `<app ... version="...">` 以及 checkout 日志。'
+              fi
+              if [ "$LINUX_RESULT" != "success" ] || [ "$WINDOWS_RESULT" != "success" ] || [ "$MACOS_RESULT" != "success" ] || [ "$ANDROID_RESULT" != "success" ] || [ "$IOS_RESULT" != "success" ]; then
+                echo '- 任一平台构建失败时，`Create Release` 会因 `needs` 未满足而被跳过，因此不会发布不完整的 Release；全部平台成功才会进入发布。'
+              fi
+              if [ "$PUBLISH" != "none" ] && [ "$RELEASE_RESULT" != "success" ] && [ "$RELEASE_RESULT" != "skipped" ]; then
+                echo '- 构建已通过但发布失败时，先看 `Create Release` 日志；常见原因包括找不到上一个正式版 tag（Full Changelog）、发布正文生成失败、资产打包或上传失败。'
+              fi
+              echo '- 打开日志定位失败步骤，修复后重新运行本工作流（Actions → Build All Platforms → Run workflow），或使用该运行的 Re-run failed jobs。'
+              echo
+            } >> "$SUMMARY"
+          fi
+
+          ANNOUNCEMENT="$RUNDIR/announcement.md"
+          SOURCE='自动生成的占位公告'
+          NOTES_WARNING=""
+          if [ -n "$CUSTOM_NOTES" ]; then
+            printf '%s\n' "$CUSTOM_NOTES" > "$ANNOUNCEMENT"
+            SOURCE='`custom_notes` 输入（覆盖 `release-notes/<version>.md`）'
+          elif [ -n "$VERSION" ] && [ -f "release-notes/$VERSION.md" ]; then
+            cp "release-notes/$VERSION.md" "$ANNOUNCEMENT"
+            SOURCE="\`release-notes/$VERSION.md\`"
+          elif [ -n "$VERSION" ]; then
+            cat > "$ANNOUNCEMENT" <<EOF
+          # SeiunEngine v$VERSION
+
+          No per-version release notes found (\`release-notes/$VERSION.md\`).
+          See \`CHANGELOG_SeiunEngine.md\` for the full changelog.
+          EOF
+            NOTES_WARNING="未找到 \`release-notes/$VERSION.md\`，也没有提供 \`custom_notes\`；正式发布将使用占位公告。"
+          else
+            cat > "$ANNOUNCEMENT" <<'EOF'
+          # SeiunEngine
+
+          No version could be resolved from `Project.xml`, so no release announcement is available.
+          See `CHANGELOG_SeiunEngine.md` for the full changelog.
+          EOF
+            NOTES_WARNING='未能从 `Project.xml` 解析版本号，无法读取发布公告。'
+          fi
+
+          PREV_TAG=""
+          if [ -n "$TAG" ]; then
+            PREV_TAG="$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-alpha.*' --exclude '*preonline*' --exclude "$TAG" HEAD 2>/dev/null || true)"
+          fi
+
+          {
+            echo "## 更新公告预览 / Release announcement preview"
+            echo
+            printf '> 来源 / Source: %s\n' "$SOURCE"
+            echo ">"
+            echo "> 以下内容对应正式 Release 正文开头的更新公告。此预览只显示在本 Actions 摘要中，摘要本身不会创建或修改 Release。"
+            if [ -n "$NOTES_WARNING" ]; then
+              echo ">"
+              printf '> **注意**: %s\n' "$NOTES_WARNING"
+            fi
+            echo
+            cat "$ANNOUNCEMENT"
+            echo
+            if [ -n "$TAG" ] && [ -n "$PREV_TAG" ]; then
+              printf '**完整更新日志 / Full Changelog**: [%s...%s](%s/%s/compare/%s...%s)\n\n' "$PREV_TAG" "$TAG" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$PREV_TAG" "$TAG"
+            elif [ -n "$TAG" ]; then
+              echo '> **注意**: 找不到上一个正式版 tag，无法生成 Full Changelog 链接；`Create Release` 会因此失败。请先确认标签历史。'
+              echo
+            else
+              echo '> **注意**: 版本号为空，无法生成 tag 与 Full Changelog 链接。'
+              echo
+            fi
+            echo '> 正式 Release 正文还会在公告后追加 Build Info（各平台构建哈希）、崩溃符号说明与中国镜像链接，由 `Create Release` 生成；本预览不包含这些段落。'
+            echo
+            echo "---"
+            echo
+          } >> "$SUMMARY"
+
+          {
+            echo "## 构建结果 / Build results"
+            echo
+            echo "| 阶段 / 平台 | 结果 |"
+            echo "|---|---|"
+            printf '| 版本解析 / prepare | %s |\n' "$(status_label "$PREPARE_RESULT")"
+            printf '| Linux x64 | %s |\n' "$(status_label "$LINUX_RESULT")"
+            printf '| Windows x64 | %s |\n' "$(status_label "$WINDOWS_RESULT")"
+            printf '| macOS Build | %s |\n' "$(status_label "$MACOS_RESULT")"
+            printf '| Android Build | %s |\n' "$(status_label "$ANDROID_RESULT")"
+            printf '| iOS Device | %s |\n' "$(status_label "$IOS_RESULT")"
+            printf '| Create Release | %s |\n' "$(status_label "$RELEASE_RESULT")"
+            echo
+            printf '完整日志：[运行页](%s)\n\n' "$RUN_URL"
+          } >> "$SUMMARY"
+
+          echo "## 构建产物 / Artifacts" >> "$SUMMARY"
+          echo >> "$SUMMARY"
+          ARTIFACTS="$RUNDIR/artifacts.tsv"
+          if gh api --paginate --jq '.artifacts[] | [.name, (.size_in_bytes | tostring), (.expires_at // ""), ((.expired // false) | tostring)] | @tsv' "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" > "$ARTIFACTS" 2>/dev/null && [ -s "$ARTIFACTS" ]; then
+            count="$(wc -l < "$ARTIFACTS" | tr -d ' ')"
+            total="$(awk -F'\t' '$4 != "true" { total += $2 } END { printf "%.1f", total / 1048576 }' "$ARTIFACTS")"
+            {
+              printf '本次运行上传了 %s 个产物，共 %s MB。\n\n' "$count" "$total"
+              echo "| 产物 | 大小 | 保留至 |"
+              echo "|---|---|---|"
+              while IFS=$'\t' read -r name bytes expires expired; do
+                size="$(awk -v b="$bytes" 'BEGIN { if (b >= 1073741824) printf "%.1f GB", b / 1073741824; else if (b >= 1048576) printf "%.1f MB", b / 1048576; else if (b >= 1024) printf "%.1f KB", b / 1024; else printf "%d B", b }')"
+                if [ "$expired" = "true" ]; then
+                  expires="已过期 / expired"
+                else
+                  expires="${expires%%T*}"
+                fi
+                printf '| `%s` | %s | %s |\n' "$name" "$size" "$expires"
+              done < "$ARTIFACTS"
+              echo
+              echo '下载单个产物：'
+              echo
+              echo '```bash'
+              echo "gh run download $GITHUB_RUN_ID -n <artifact-name>"
+              echo '```'
+              echo
+              echo '> 普通产物保留 14 天，符号产物保留 90 天（以表中的保留日期为准）。永久保存的发布资产（压缩后的游戏包、`SHA256SUMS.txt` 以及合并的 `SeiunEngine-symbols-<version>.zip`）只由发布 job 生成；未发布时这里只有 Actions artifacts。每个 artifact 的 SHA-256 显示在运行页的 Artifacts 列表中。'
+              echo
+            } >> "$SUMMARY"
+          else
+            echo '没有可显示的产物：GitHub API 未返回数据，或本次运行没有上传产物。' >> "$SUMMARY"
+            echo >> "$SUMMARY"
+          fi
+
+          {
+            echo "## 发布信息 / Release"
+            echo
+            if [ -n "$VERSION" ]; then
+              printf -- '- 版本 / Version: `%s`（来自 `Project.xml`）\n' "$VERSION"
+            else
+              echo '- 版本 / Version: 未知 / unknown（未能从 `Project.xml` 读取）'
+            fi
+            if [ -n "$TAG" ]; then
+              printf -- '- Tag: `%s`\n' "$TAG"
+            else
+              echo '- Tag: 未知 / unknown'
+            fi
+            printf -- '- 发布模式 / Publish mode: `%s`\n' "$PUBLISH"
+            if [ "$PUBLISH" = "none" ]; then
+              echo '- 本次未创建 GitHub Release。需要发布时，用 `publish: release` 重新运行本工作流（Actions → Build All Platforms → Run workflow），或运行 `Release` 工作流。'
+            fi
+            echo
+          } >> "$SUMMARY"
+
+          if [ -n "${MIRROR_GITEE_REPO:-}" ] || [ -n "${MIRROR_ACCEL_BASE:-}" ]; then
+            {
+              echo "中国镜像 / China mirror:"
+              echo
+              if [ -n "${MIRROR_GITEE_REPO:-}" ]; then
+                printf -- '- Gitee 镜像仓库：[%s](%s)\n' "$MIRROR_GITEE_REPO" "$MIRROR_GITEE_REPO"
+              fi
+              if [ -n "${MIRROR_ACCEL_BASE:-}" ]; then
+                printf -- '- 下载加速前缀：`%s`（发布页会为每个产物生成加速链接，链接列名：%s）\n' "$MIRROR_ACCEL_BASE" "${MIRROR_ACCEL_LABEL:-加速}"
+              fi
+              if [ "$PUBLISH" = "none" ]; then
+                echo
+                echo '> 镜像与加速链接由发布 job 写入 Release 正文；本次未发布，因此不会生成这些条目。'
+              fi
+              echo
+            } >> "$SUMMARY"
+          fi
+
+          {
+            echo "## 补充说明 / Notes"
+            echo
+            printf -- '- 更新公告来源：%s。优先级为 `custom_notes` 输入 > `release-notes/<version>.md` > 占位公告。\n' "$SOURCE"
+            if [ -n "$COMMIT" ]; then
+              printf -- '- 本次构建提交 `%s`；正式发布页会通过 `tools/release_hashes.py` 读取各平台的 `build.json`，逐平台列出启动画面 / 水印哈希（带 `+` 表示构建时工作树有改动）。\n' "$COMMIT"
+            fi
+            echo '- 崩溃调试符号以 `*-symbols` artifacts 上传，发布 job 会把它们合并成一个 `SeiunEngine-symbols-<version>.zip`；符号不会放进游戏包，详见 `tools/README.md` 与 `docs/crash-handling.md`。'
+            echo '- Artifacts 下载方式：运行页面底部的 Artifacts 区域，或 `gh run download <run-id> -n <artifact-name>`。'
+            echo '- 重跑方式：Actions → Build All Platforms → Run workflow；同一引用上的新运行会取消进行中的旧运行（`concurrency.cancel-in-progress`）。'
+            echo '- 本摘要只显示在 Actions 中；它不会创建、修改或删除 Release。'
+            echo
+          } >> "$SUMMARY"
+
+      - name: Publish build summary
+        if: always()
+        shell: bash
+        env:
+          PREPARE_VERSION: ${{ needs.prepare.outputs.version_name }}
+          PREPARE_COMMIT: ${{ needs.prepare.outputs.commit_sha }}
+          PREPARE_RESULT: ${{ needs.prepare.result }}
+          LINUX_RESULT: ${{ needs.linux.result }}
+          WINDOWS_RESULT: ${{ needs.windows.result }}
+          MACOS_RESULT: ${{ needs.macos.result }}
+          ANDROID_RESULT: ${{ needs.android.result }}
+          IOS_RESULT: ${{ needs.ios.result }}
+          RELEASE_RESULT: ${{ needs.create-release.result }}
+        run: |
+          set -uo pipefail
+          SUMMARY="${{ runner.temp }}/build-summary/summary.md"
+          if [ "${{ steps.summary.outcome }}" = "success" ] && [ -s "$SUMMARY" ]; then
+            cat "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          {
+            printf '# SeiunEngine%s · 构建摘要 / Build Summary\n\n' "${PREPARE_VERSION:+ v$PREPARE_VERSION}"
+            printf '运行 [#%s](%s) · 提交 `%s`\n\n' "$GITHUB_RUN_ID" "$RUN_URL" "${PREPARE_COMMIT:-unknown}"
+            echo '> 摘要生成失败（见本 job 日志）。以下为回退信息。'
+            echo
+            echo '| 阶段 / 平台 | 结果 |'
+            echo '|---|---|'
+            printf '| 版本解析 / prepare | %s |\n' "${PREPARE_RESULT:-unknown}"
+            printf '| Linux x64 | %s |\n' "${LINUX_RESULT:-unknown}"
+            printf '| Windows x64 | %s |\n' "${WINDOWS_RESULT:-unknown}"
+            printf '| macOS Build | %s |\n' "${MACOS_RESULT:-unknown}"
+            printf '| Android Build | %s |\n' "${ANDROID_RESULT:-unknown}"
+            printf '| iOS Device | %s |\n' "${IOS_RESULT:-unknown}"
+            printf '| Create Release | %s |\n' "${RELEASE_RESULT:-unknown}"
+            echo
+            echo "请到运行页面查看各 job 日志、构建产物与发布结果。"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::warning::summary step failed; wrote a minimal fallback summary"
