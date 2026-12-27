@@ -64,9 +64,11 @@ class OptionsState extends MusicBeatState
 	static final PICKER_ROW_Y:Float = 36;
 	/** How far the other rows slide left; comfortably past the edge of a 1280-wide screen. */
 	static final ROW_RETREAT:Float = 900;
-	/** Menu background, and the violet the Renderer picker tints it towards. */
+	/** Menu background, the violet the Renderer picker tints it towards, and the deep
+	 *  teal the Render thread showcase tints it towards. */
 	static final BG_MENU:Int = 0xff17719b;
 	static final BG_PICKER:Int = 0xff1a0d33;
+	static final BG_THREAD:Int = 0xff08232b;
 
 	// ═══════════════════════════════════════════════════════════════
 	//  Category data — driven by OptionLoader
@@ -177,6 +179,22 @@ class OptionsState extends MusicBeatState
 	var bgTint:Float = 0;
 	/** Debounce for ENTER on the Renderer row (controls.ACCEPT is a level, not an edge). */
 	var rendererAcceptHeld:Bool = false;
+
+	// ── Render thread showcase ──────────────────────────────────────────────────
+	/** Row index of the render-thread option on the current page (-1 = absent). */
+	var settingsRenderThreadID:Int = -1;
+	/** Card showcase that takes the page over while the render-thread row is selected. */
+	var renderThreadShowcase:RenderThreadShowcase = null;
+	/** True while the showcase owns the page. */
+	var renderThreadShowcaseOpen:Bool = false;
+	/** The page opened straight onto the render-thread row; wait for the slide-in to settle. */
+	var renderThreadShowcasePending:Bool = false;
+	/** The render-thread row's checkbox, hidden while the showcase is up. */
+	var renderThreadCheckbox:CheckboxThingie = null;
+	/** Page title alpha captured when the showcase dims it. */
+	var renderThreadTitleAlpha:Float = 1;
+	/** Debounce for ENTER on the render-thread row. */
+	var renderThreadAcceptHeld:Bool = false;
 
 	var currentMode:Int = MODE_CATEGORY;
 	var currentSettingsPage:String = '';
@@ -831,6 +849,8 @@ class OptionsState extends MusicBeatState
 		// Home positions are captured here because the picker moves the rows by retargeting
 		// their startPosition, and closing it has to put them back where the page built them.
 		settingsRendererID = -1;
+		settingsRenderThreadID = -1;
+		renderThreadCheckbox = null;
 		rowHomeX = [];
 		rowHomeY = [];
 		for (i in 0...setOptionsArray.length)
@@ -840,12 +860,36 @@ class OptionsState extends MusicBeatState
 			rowHomeY.push(row != null ? row.startPosition.y : 260);
 			if (setOptionsArray[i].variable == 'renderer')
 				settingsRendererID = i;
+			if (setOptionsArray[i].variable == 'renderThread')
+				settingsRenderThreadID = i;
 		}
 
 		if (settingsRendererID >= 0 && !previewMode)
 		{
 			rendererShowcase = new RendererShowcase(setOptionsArray[settingsRendererID].options);
 			add(rendererShowcase);
+		}
+
+		// Render thread row: the same full-page treatment the renderer picker used to get.
+		// The two card labels are the localized names of the two modes of this switch.
+		// The row's checkbox is tracked so it can be hidden while the showcase is up (it
+		// follows the row into the title corner and would sit on top of the header there).
+		if (settingsRenderThreadID >= 0 && !previewMode && backend.RenderThread.supported())
+		{
+			renderThreadShowcase = new RenderThreadShowcase([
+				Language.get('option.renderThread.mode.single', 'Single-threaded'),
+				Language.get('option.renderThread.mode.threaded', 'Render Thread'),
+			]);
+			add(renderThreadShowcase);
+
+			for (checkbox in setCheckboxGroup.members)
+			{
+				if (checkbox != null && checkbox.ID == settingsRenderThreadID)
+				{
+					renderThreadCheckbox = checkbox;
+					break;
+				}
+			}
 		}
 
 		changeSettingsSelection(0, !previewMode);
@@ -954,6 +998,21 @@ class OptionsState extends MusicBeatState
 		rendererShowcasePending = false;
 		rendererAcceptHeld = false;
 		settingsRendererID = -1;
+
+		// Same for the render-thread showcase: its cards, halos, edges, scan line and
+		// texts belong to the page and would leak one full set per visit.
+		if (renderThreadShowcase != null)
+		{
+			remove(renderThreadShowcase);
+			renderThreadShowcase.destroy();
+			renderThreadShowcase = null;
+		}
+		renderThreadShowcaseOpen = false;
+		renderThreadShowcasePending = false;
+		renderThreadAcceptHeld = false;
+		renderThreadCheckbox = null;
+		settingsRenderThreadID = -1;
+
 		rowHomeX = [];
 		rowHomeY = [];
 		bgTint = 0;
@@ -1040,6 +1099,15 @@ class OptionsState extends MusicBeatState
 			openRendererShowcase();
 		}
 
+		// Same queued-open rule for the render-thread showcase: a page can land on its row
+		// while the slide-in is still running, and opening it under the transition reads as
+		// a glitch.
+		if (renderThreadShowcasePending && !transitioning)
+		{
+			renderThreadShowcasePending = false;
+			openRenderThreadShowcase();
+		}
+
 		// Keyboard always wins on the frame it is used; mouse is ignored that frame.
 		var keyboardUsed:Bool = controls.UI_UP_P || controls.UI_DOWN_P
 			|| controls.ACCEPT || controls.BACK || controls.UI_LEFT_P || controls.UI_RIGHT_P
@@ -1058,7 +1126,9 @@ class OptionsState extends MusicBeatState
 			{
 				for (checkbox in setCheckboxGroup)
 				{
-					if (FlxG.mouse.overlaps(checkbox))
+					// Hidden checkboxes (the render-thread row while its showcase is up) must not
+					// answer clicks through their old hitbox.
+					if (checkbox.visible && FlxG.mouse.overlaps(checkbox))
 					{
 						setCurSelected = checkbox.ID;
 						changeSettingsSelection(0);
@@ -1106,6 +1176,15 @@ class OptionsState extends MusicBeatState
 			if (card >= 0) requestRendererConfirm(card);
 		}
 
+		// A click or tap on a render-thread card picks that mode straight away - this switch
+		// never asks for confirmation, so the card under the pointer is the choice.
+		if (renderThreadShowcaseOpen && renderThreadShowcase != null && !keyboardUsed && FlxG.mouse.justPressed
+			&& !(virtualPad != null && virtualPad.isMouseOverAnyButton()))
+		{
+			var card:Int = renderThreadShowcase.hoveredCard(FlxG.camera);
+			if (card >= 0) applyRenderThreadChoice(card);
+		}
+
 		if (controls.UI_UP_P)   changeSettingsSelection(-1);
 		if (controls.UI_DOWN_P) changeSettingsSelection(1);
 
@@ -1133,9 +1212,32 @@ class OptionsState extends MusicBeatState
 				else if (!controls.ACCEPT)
 					rendererAcceptHeld = false;
 			}
+			// Render thread showcase: Left/Right and ACCEPT both switch between the two
+			// cards, and the choice is written immediately (no confirmation, exactly like the
+			// checkbox it replaces). The generic checkbox path below must not also fire.
+			if (setCurOption != null && setCurOption.variable == 'renderThread'
+				&& renderThreadShowcaseOpen && renderThreadShowcase != null)
+			{
+				if (controls.UI_LEFT_P || controls.UI_RIGHT_P)
+				{
+					var target:Int = renderThreadShowcase.selected + (controls.UI_RIGHT_P ? 1 : -1);
+					if (target < 0) target = 1;
+					else if (target > 1) target = 0;
+					applyRenderThreadChoice(target);
+				}
+
+				if (controls.ACCEPT && !renderThreadAcceptHeld)
+				{
+					renderThreadAcceptHeld = true;
+					applyRenderThreadChoice(1 - renderThreadShowcase.selected);
+				}
+				else if (!controls.ACCEPT)
+					renderThreadAcceptHeld = false;
+			}
+
 			var usesCheckbox = (setCurOption != null && (setCurOption.type == 'bool' || setCurOption.type == 'button'));
 
-			if (usesCheckbox)
+			if (usesCheckbox && !renderThreadRowOwnsInput())
 			{
 				if (controls.ACCEPT)
 				{
@@ -1145,7 +1247,7 @@ class OptionsState extends MusicBeatState
 					settingsReloadCheckboxes();
 				}
 			}
-			else if (setCurOption != null)
+			else if (setCurOption != null && !renderThreadRowOwnsInput())
 			{
 				if (controls.ACCEPT && !rendererRowOwnsInput() && (setCurOption.type == 'string'
 					|| setCurOption.type == 'int' || setCurOption.type == 'float'
@@ -1445,6 +1547,10 @@ class OptionsState extends MusicBeatState
 		// picker. Every route into a row - keys, wheel, mouse, touch, RESET - ends here, so
 		// this is the only place the transition has to be hooked.
 		updateRendererShowcase(lastSettingsSelected, setCurSelected);
+		// Same crossing rule for the render-thread row: entering or leaving it opens and
+		// closes its showcase. Every route into a row ends here, so this covers keys,
+		// wheel, mouse, touch and RESET.
+		updateRenderThreadShowcase(lastSettingsSelected, setCurSelected);
 
 		lastSettingsSelected = setCurSelected;
 		setCurOption = setOptionsArray[setCurSelected];
@@ -1794,8 +1900,171 @@ class OptionsState extends MusicBeatState
 		if (rendererShowcaseOpen) rendererShowcase.flashNotice();
 	}
 
+
+	// ═══════════════════════════════════════════════════════════════════════════
+	//  Render thread showcase
+	// ═══════════════════════════════════════════════════════════════════════════
+
+	/** The render-thread option on the current page, or null when this page has none. */
+	function renderThreadOption():Option
+	{
+		if (settingsRenderThreadID < 0 || setOptionsArray == null
+			|| settingsRenderThreadID >= setOptionsArray.length)
+			return null;
+		return setOptionsArray[settingsRenderThreadID];
+	}
+
 	/**
-	 * Tilts the menu background towards the picker's violet while it is open.
+	 * True while the render-thread row owns the input.
+	 *
+	 * The showcase *is* the editor for that row (Left/Right and ACCEPT move between its two
+	 * cards), so the generic checkbox handler must not fire as well. The queued-open frame is
+	 * covered too: the cursor can land on the row while the page is still sliding in.
+	 */
+	function renderThreadRowOwnsInput():Bool
+	{
+		return setCurOption != null && setCurOption.variable == 'renderThread'
+			&& (renderThreadShowcaseOpen || renderThreadShowcasePending);
+	}
+
+	/** Index of the mode saved for the next launch (0 = single-threaded, 1 = render thread). */
+	function savedRenderThreadIndex():Int
+	{
+		return (ClientPrefs.data != null && ClientPrefs.data.renderThread == true) ? 1 : 0;
+	}
+
+	/**
+	 * Opens or closes the showcase, moving the rows the same way the renderer picker does:
+	 * the target row parks in the title corner, every other row retreats past the left edge,
+	 * the page title and description fade out, and the row's checkbox hides.
+	 */
+	function setRenderThreadPickerOpen(open:Bool, ?instant:Bool = false):Void
+	{
+		if (renderThreadShowcase == null || settingsRenderThreadID < 0) return;
+		if (renderThreadShowcaseOpen == open) return;
+		renderThreadShowcaseOpen = open;
+
+		for (i in 0...setGrpOptions.length)
+		{
+			var item = setGrpOptions.members[i];
+			if (item == null || i >= rowHomeX.length) continue;
+
+			if (i == settingsRenderThreadID)
+			{
+				item.startPosition.x = open ? PICKER_ROW_X : rowHomeX[i];
+				item.startPosition.y = open ? PICKER_ROW_Y : rowHomeY[i];
+			}
+			else
+			{
+				item.startPosition.x = open ? rowHomeX[i] - ROW_RETREAT : rowHomeX[i];
+				item.startPosition.y = rowHomeY[i];
+			}
+
+			if (instant == true) item.snapToPosition();
+		}
+
+		// The checkbox follows the row into the title corner, where it would sit on top of
+		// the header. Hidden while the showcase is up, restored when it closes.
+		if (renderThreadCheckbox != null)
+			renderThreadCheckbox.visible = !open;
+
+		if (setTitleText != null)
+		{
+			if (open) renderThreadTitleAlpha = setTitleText.alpha;
+			setTitleText.alpha = open ? 0 : renderThreadTitleAlpha;
+		}
+		if (setDescText != null)
+		{
+			FlxTween.cancelTweensOf(setDescText, ['alpha']);
+			FlxTween.tween(setDescText, {alpha: open ? 0 : 1}, 0.18, {ease: FlxEase.quadOut});
+		}
+		if (setDescBox != null)
+		{
+			FlxTween.cancelTweensOf(setDescBox, ['alpha']);
+			FlxTween.tween(setDescBox, {alpha: open ? 0 : 0.6}, 0.18, {ease: FlxEase.quadOut});
+		}
+	}
+
+	/** Called from changeSettingsSelection; only crossing onto or off the row acts. */
+	function updateRenderThreadShowcase(previous:Int, current:Int):Void
+	{
+		if (renderThreadShowcase == null || settingsRenderThreadID < 0) return;
+
+		var wasOn:Bool = (previous == settingsRenderThreadID);
+		var isOn:Bool = (current == settingsRenderThreadID);
+		if (wasOn == isOn) return;
+
+		if (isOn)
+		{
+			if (transitioning)
+			{
+				renderThreadShowcasePending = true;
+				return;
+			}
+			openRenderThreadShowcase();
+		}
+		else
+		{
+			closeRenderThreadShowcase();
+		}
+	}
+
+	function openRenderThreadShowcase():Void
+	{
+		var opt:Option = renderThreadOption();
+		if (opt == null || renderThreadShowcase == null || renderThreadShowcaseOpen) return;
+
+		renderThreadShowcasePending = false;
+		renderThreadShowcase.enter(savedRenderThreadIndex());
+		renderThreadShowcase.refreshNotice();
+		setRenderThreadPickerOpen(true);
+	}
+
+	function closeRenderThreadShowcase(?instant:Bool = false):Void
+	{
+		if (renderThreadShowcase == null || !renderThreadShowcaseOpen) return;
+		renderThreadShowcase.leave();
+		if (instant == true) renderThreadShowcase.hideNow();
+		setRenderThreadPickerOpen(false, instant);
+	}
+
+	/**
+	 * Applies one of the two cards.
+	 *
+	 * The switch takes effect on the next launch and never asks for confirmation, so the
+	 * choice is written here at once: the option's onChange mirrors it into
+	 * renderThread.txt and saves the settings. Picking the card that is already current
+	 * just answers the press with a notice flash.
+	 */
+	function applyRenderThreadChoice(index:Int):Void
+	{
+		var opt:Option = renderThreadOption();
+		if (opt == null || renderThreadShowcase == null) return;
+
+		var target:Int = index <= 0 ? 0 : 1;
+		var value:Bool = target == 1;
+		if (value == (opt.getValue() == true))
+		{
+			FlxG.sound.play(Paths.sound('scrollMenu'));
+			renderThreadShowcase.select(target);
+			renderThreadShowcase.refreshNotice();
+			renderThreadShowcase.flashNotice();
+			return;
+		}
+
+		renderThreadShowcase.select(target);
+		opt.setValue(value);
+		settingsUpdateText(opt);
+		opt.change();
+		settingsReloadCheckboxes();
+		renderThreadShowcase.refreshNotice();
+		renderThreadShowcase.flashNotice();
+		FlxG.sound.play(Paths.sound('scrollMenu'));
+	}
+
+	/**
+	 * Tilts the menu background towards the open showcase's colour: the renderer picker's
+	 * violet, or the render-thread showcase's deep teal.
 	 *
 	 * Driven by a lerped 0..1 value instead of a FlxTween so a quick open/close cannot leave
 	 * a half-applied colour behind; the endpoints snap so the category view, which resets the
@@ -1805,7 +2074,11 @@ class OptionsState extends MusicBeatState
 	{
 		if (bg == null) return;
 
-		bgTint = FlxMath.lerp(bgTint, rendererShowcaseOpen ? 1 : 0, 1 - Math.exp(-elapsed * 7));
+		var target:Int = BG_MENU;
+		if (rendererShowcaseOpen) target = BG_PICKER;
+		else if (renderThreadShowcaseOpen) target = BG_THREAD;
+
+		bgTint = FlxMath.lerp(bgTint, target == BG_MENU ? 0 : 1, 1 - Math.exp(-elapsed * 7));
 		if (bgTint < 0.002)
 		{
 			bgTint = 0;
@@ -1815,10 +2088,10 @@ class OptionsState extends MusicBeatState
 		if (bgTint > 0.998)
 		{
 			bgTint = 1;
-			bg.color = BG_PICKER;
+			bg.color = target;
 			return;
 		}
-		bg.color = FlxColor.interpolate(BG_MENU, BG_PICKER, bgTint);
+		bg.color = FlxColor.interpolate(BG_MENU, target, bgTint);
 	}
 
 	// Options built from JSON via OptionLoader — see assets/data/options/
@@ -1947,6 +2220,11 @@ class OptionsState extends MusicBeatState
 		{
 			rendererShowcase.hideNow();
 			rendererShowcaseOpen = false;
+		}
+		if (renderThreadShowcase != null && renderThreadShowcaseOpen)
+		{
+			renderThreadShowcase.hideNow();
+			renderThreadShowcaseOpen = false;
 		}
 		bgTint = 0;
 
@@ -2122,6 +2400,14 @@ class OptionsState extends MusicBeatState
 
 		// 与 VSync 一样立即存盘，避免从设置页直接退出时丢失。
 		ClientPrefs.saveSettings();
+
+		// RESET（或任何别的入口）改了同一个布尔值时，让展示的卡片与提示行跟上。
+		if (renderThreadShowcase != null)
+		{
+			renderThreadShowcase.select(ClientPrefs.data.renderThread == true ? 1 : 0);
+			renderThreadShowcase.refreshNotice();
+			if (renderThreadShowcaseOpen) renderThreadShowcase.flashNotice();
+		}
 	}
 
 	function onChangeVSync()

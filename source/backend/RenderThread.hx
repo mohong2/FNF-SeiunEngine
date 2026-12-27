@@ -25,6 +25,9 @@ class RenderThread
 	/** 线程模式名称 */
 	public static var threadMode(get, never):String;
 
+	/** 上一次启动是否因渲染线程崩在就绪前而被自动关闭（只在本局为 true）。 */
+	public static var recovered(get, never):Bool;
+
 	/** 本平台是否提供这个开关：桌面三平台 + Android；iOS/HTML5 等不显示。 */
 	public static inline function supported():Bool
 	{
@@ -52,6 +55,30 @@ class RenderThread
 		#else
 		return "Single-Thread";
 		#end
+	}
+
+	static function get_recovered():Bool
+	{
+		#if ((lime_opengl || lime_opengles) && !macro)
+		return RenderThreadPreference.recoveredFromCrash;
+		#else
+		return false;
+		#end
+	}
+
+	/**
+	 * 本局实际在跑的线程：'vk'（Vulkan 提交线程）、'gl'（OpenGL 命令回放线程）或 ''（单线程）。
+	 * 供设置页的渲染线程展示用，以免把“下次启动的选项”和“本局真的在跑什么”混在一起。
+	 */
+	public static function sessionMode():String
+	{
+		#if (seiun_vulkan && !macro)
+		if (RendererChoice.active && RenderThreadPreference.enabled) return 'vk';
+		#end
+		#if ((lime_opengl || lime_opengles) && !macro)
+		if (lime.graphics.render.GLRenderThread.active) return 'gl';
+		#end
+		return '';
 	}
 
 	/** 设置项切换时把选择镜像写进 lime 的启动文件（下次启动生效）。 */
