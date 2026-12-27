@@ -1,6 +1,6 @@
 # SeiunEngine Changelog
 
-> A comprehensive record of every improvement, fix, and breakthrough from June 19 to December 26, 2026.
+> A comprehensive record of every improvement, fix, and breakthrough from June 19 to December 27, 2026.
 
 ---
 
@@ -874,9 +874,9 @@ Both implementations pass every assertion (ring never runs dry, time monotonic a
 
 ---
 
-### December 13 – 26, 2026 (v0.2.2 hotfix)
+### December 13 – 27, 2026 (v0.2.2 hotfix)
 
-> This entry records everything that landed after v0.2.2 up to the 0.2.2 hotfix finalisation; the player-facing notes are in `release-notes/0.2.2hotfix.md` (finalised on 2026-12-26).
+> This entry records everything that landed after v0.2.2 up to the 0.2.2 hotfix finalisation; the player-facing notes are in `release-notes/0.2.2hotfix.md` (finalised on 2026-12-27).
 
 #### Sustains and receptors: align to the visible centre of the arrow frame
 
@@ -972,6 +972,12 @@ Both implementations pass every assertion (ring never runs dry, time monotonic a
 - **hscript-seiun** (`master`, [mohong2/hscript-seiun](https://github.com/mohong2/hscript-seiun)):
   - `33cb8d8` — follow-ups to 1.5.0: owner-tagged depth-0 writes replace three `exists()` probes with one `map.set`; pattern bindings and named local function references are scope 1, so writing to a shadowing switch binding no longer reaches a same-named global; script-class `new` caches the base class's `getInstanceFields` skip set per class and uses `Interp(true)`; `Compiler.invalidate()` recurses into `EClass` field bodies for hot reload; docs fixed; 656 assertions in the default, no-compiled and link-captures builds.
 
+#### Note visibility written on `unspawnNotes` survives spawning
+
+- **What was wrong**: Psych 0.6.3 / 0.7.3 keep the actual `Note` objects in `unspawnNotes`, so a chart script that sets `visible = false` on a row hides that note for the whole song. This engine stores rows as `PreloadedChartNote` columns and rebuilds the `Note` in `Note.setupNoteData()`, which ended with `if(!mustPress) visible = ClientPrefs.data.opponentStrums; else if(!visible) visible = true;` and discarded the script's value; the off-screen culler also restored `visible = true` unconditionally when a note scrolled back into range. Charts that hide scripted character notes (the-uprising's `opponent4` / `opponent5` / `GF Sing`, dustin's `opponent2` / `opponent3` and several other songs) therefore showed every hidden note on the opponent lanes and played the opponent's sing animation for the ones marked `noAnimation`.
+- `Note.setupNoteData()` now gives an explicit `chartNoteData.visible == false` precedence over both the opponent-notes preference and the default-visible rule; notes the script did not hide still follow `ClientPrefs.data.opponentStrums` / player-visible defaults.
+- `Note.cullPrevVisible` records the visibility a note had when `PlayState.updateDaNote()` culled it off-screen, and the un-cull restores that value instead of `true`; `resetForReuse()` / `reinitForPool()` reset the field. Verified with `SEIUN_CHART_PROBE=the-uprising:the-uprising-hard:0:dustin`: the parked rows are `visible=false` in `onCreatePost`, spawned `opponent2` / `opponent3` / `opponent4` notes stay `visible=false` both off-screen and in range, `noAnimation` is still applied, and `opponentNoteHit` still fires for them.
+
 #### Build and release
 
 - **Build numbers match local builds**: every platform build job (Windows / Linux / macOS / Android / iOS) now uses `fetch-depth: 0`, so the build number lime derives from `git rev-list HEAD --count` no longer reads 1 on a shallow clone; Android previously rejected CI builds as a downgrade because their versionCode was lower than a local build's.
@@ -989,4 +995,4 @@ A huge thank you to all testers — your feedback has been invaluable in shaping
 
 ---
 
-*This changelog covers all significant changes from June 19 to December 26, 2026.*
+*This changelog covers all significant changes from June 19 to December 27, 2026.*
