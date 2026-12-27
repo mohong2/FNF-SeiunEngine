@@ -20,6 +20,17 @@
 		"platform": "native"
 	},
 	{
+		"nameKey": "option.renderThread",
+		"defaultName": "Render Thread",
+		"descKey": "option.renderThread.desc",
+		"defaultDesc": "Moves frame submission and presentation to a dedicated render thread (OpenGL: command recording and replay; Vulkan: queue submission).\nTakes effect on the next launch. If the previous launch stopped before the render thread was ready, it is switched off automatically.",
+		"variable": "renderThread",
+		"type": "bool",
+		"defaultValue": false,
+		"onChange": "onChangeRenderThread",
+		"platform": "render_thread"
+	},
+	{
 		"nameKey": "option.globalAntialiasing",
 		"defaultName": "Anti-Aliasing",
 		"descKey": "option.globalAntialiasing.desc",
@@ -193,3 +204,5 @@
 		"platform": "desktop"
 	}
 ]
+
+

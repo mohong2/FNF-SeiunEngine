@@ -95,6 +95,12 @@ import sys.io.Process;
 	 * pushes it to the window after loading or when the checkbox is toggled.
 	 */
 	public var vsync:Bool = false;
+	/**
+	 * 渲染线程（默认关，下次启动生效）：把渲染提交/上屏挪到独立线程。
+	 * 这里存的是设置界面用的那一份，启动时由 backend.RenderThread 镜像写入
+	 * lime 在创建窗口前读取的 renderThread.txt。
+	 */
+	public var renderThread:Bool = false;
 	public var drawFramerate:Int = 144;
 	public var cursing:Bool = true;
 	public var violence:Bool = true;
@@ -1141,6 +1147,9 @@ class ClientPrefs {
 			if (labPerf != null && labPerf.length > 0) data.perfMode = (labPerf == '1');
 			var labFpsHide = Sys.getEnv('SEIUN_LAB_NO_FPS');
 			if (labFpsHide == '1') data.showFPS = false;
+			// 渲染线程的实验开关：只影响本局内存里的设置，镜像文件由 RenderThread.startup 写入。
+			var labRenderThread = Sys.getEnv('SEIUN_LAB_RENDER_THREAD');
+			if (labRenderThread != null && labRenderThread.length > 0) data.renderThread = (labRenderThread == '1');
 		} catch (e:Dynamic) {}
 		#end
 

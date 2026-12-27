@@ -342,6 +342,10 @@ class Main extends Sprite
 		// a session that stays on OpenGL leaves no trace at all.
 		backend.RendererChoice.writeDecisionRecord();
 
+		// 渲染线程：把设置镜像进 lime 启动时读的文件；上次因渲染线程崩溃被自动关闭时
+		// 这里会返回 true（设置已改回关）。本局走 Vulkan 的话还会先取消 OpenGL 渲染线程。
+		if (backend.RenderThread.startup()) showRenderThreadRecovered();
+
 		#if seiun_vulkan
 		// A leftover attempt marker means the last launch died before the backend proved
 		// itself. Say so once: the saved choice has already been put back to OpenGL, and a
@@ -1089,6 +1093,19 @@ class Main extends Sprite
 	 * had to be taken away from OpenGL before the attempt, so there is nothing left to fall
 	 * back into and the process has to restart.
 	 */
+	static function showRenderThreadRecovered():Void
+	{
+		try
+		{
+			backend.Dialog.show(
+				Language.get('renderThread.recovered.title', 'Render Thread'),
+				Language.get('renderThread.recovered.message',
+					'The previous launch stopped before the render thread was ready, so the render thread is off for this session and the setting has been turned off.'),
+				'Warning');
+		}
+		catch (e:Dynamic) {}
+	}
+
 	static function showVulkanFallback(reason:String, beforeCommit:Bool):Void
 	{
 		var head:String;

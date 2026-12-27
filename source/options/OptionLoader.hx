@@ -144,6 +144,8 @@ class OptionLoader
 			// Targets that carry an alternative graphics backend (backend.RendererChoice).
 			// Deliberately narrower than 'desktop': Linux and macOS ship no Vulkan renderer.
 			case 'win_android': #if (windows || android) true #else false #end;
+			// Render thread: desktop (SDL3 backend) + Android; never iOS/HTML5.
+			case 'render_thread': #if ((desktop && !html5) || android) true #else false #end;
 			default: true;
 		};
 	}
@@ -817,6 +819,8 @@ class OptionLoader
 				// Same rule as categoryAllowedOnPlatform(): the two targets that carry a
 				// second graphics backend (see backend.RendererChoice).
 				case 'win_android': #if (windows || android) true #else false #end;
+				// Render thread: desktop (SDL3 backend) + Android; never iOS/HTML5.
+				case 'render_thread': #if ((desktop && !html5) || android) true #else false #end;
 				default: true;
 			}
 			if (!shouldInclude) return null;
@@ -828,6 +832,10 @@ class OptionLoader
 		// graphics.json left over on a storage volume - or supplied by a mod - cannot put
 		// the row back on any device.
 		if (def.variable == 'renderer' && !backend.RendererChoice.offered()) return null;
+
+		// Render thread: decided on the variable, not on the JSON platform field, so a
+		// stale graphics.json (or a mod's copy) cannot put the row on iOS.
+		if (def.variable == 'renderThread' && !backend.RenderThread.supported()) return null;
 
 		#if !CHECK_FOR_UPDATES
 		if (def.define == 'CHECK_FOR_UPDATES') return null;

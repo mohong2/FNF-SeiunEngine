@@ -253,6 +253,7 @@ class OptionsState extends MusicBeatState
 			'onChangeSeparateUpdateDraw'   => onChangeSeparateUpdateDraw,
 			'onChangeFramerate'            => onChangeFramerate,
 			'onChangeVSync'                => onChangeVSync,
+			'onChangeRenderThread'         => onChangeRenderThread,
 			'onChangeDrawFramerate'        => onChangeDrawFramerate,
 			#if desktop 'onChangeWindowMode' => onChangeWindowMode, 
 			 'onChangeRunInBackground'      => onChangeRunInBackground,
@@ -2114,6 +2115,15 @@ class OptionsState extends MusicBeatState
 	 * result is reported; ClientPrefs.applyVSyncPreference() has already armed a
 	 * retry on the render callback if the context was not current yet.
 	 */
+	function onChangeRenderThread()
+	{
+		// 下次启动生效：把选择镜像写进 lime 创建窗口前读取的文件。
+		backend.RenderThread.applyPreference(ClientPrefs.data.renderThread == true);
+
+		// 与 VSync 一样立即存盘，避免从设置页直接退出时丢失。
+		ClientPrefs.saveSettings();
+	}
+
 	function onChangeVSync()
 	{
 		if (!ClientPrefs.applyVSyncPreference())
