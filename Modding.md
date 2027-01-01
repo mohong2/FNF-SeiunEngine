@@ -250,10 +250,6 @@ openModSubState("MySubState", { someData = 1 })
 closeModSubState()
 ```
 
-示例见 example_mods/data/states/SeiunLuaDemoState.lua 与
-SeiunLuaDemoSubState.lua（example_mods 复制为 mods/ 下的模组后，
-在 scripts/seiun_lua_demo.lua 里按 F6 可进入演示 state）。
-
 ### state 信息与导航（state info & navigation）
 
 ```lua
@@ -267,17 +263,6 @@ switchToState("MainMenuState")    -- 按类名切换到内置 state
 Note: `switchToState` only instantiates built-in states with no-arg
 constructors (states. package); for states that need arguments use
 `runHaxeCode("MusicBeatState.switchState(new MyState(...))")`.
-
-## example_mods 里的 Lua 示例（Lua examples in example_mods）
-
-- `lua/lib/utils.lua` — require / import 模块示例；
-- `scripts/seiun_lua_demo.lua` — PlayState 里演示 require / import、
-  CustomSubstate、switchToModState（F5 / F6 触发，不影响玩法）；
-- `data/states/SeiunLuaDemoState.lua`、`SeiunLuaDemoSubState.lua` —
-  自定义 state / substate 示例。
-
-把 example_mods 整个复制成 `mods/<你的模组名>/` 再启用即可体验。
-Copy the whole example_mods folder to `mods/<your-mod-name>/` and enable it to try.
 
 # 分段谱面（一张谱面拆成多个文件）/ Segmented charts (one chart, several files)
 

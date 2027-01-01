@@ -1,0 +1,52 @@
+name: Typecheck
+
+# Every push to main and every pull request runs the full engine type check.
+# LIME is told to pass --no-output to Haxe, so Project.xml is expanded exactly
+# like the release build (all defines, macros and class paths), the Haxe
+# compiler type-checks the whole tree, and nothing is generated or linked.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  HAXE_VERSION: "4.3.7"
+
+jobs:
+  typecheck:
+    name: Full engine typecheck
+    # Pinned like the release legs: the image (and the haxelib/git it ships)
+    # is an input nobody versions in git.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: krdlab/setup-haxe@d93667502be3b4f31a94a3308a74388f2e178a8d # v2.1.0
+        with:
+          haxe-version: ${{ env.HAXE_VERSION }}
+
+      # Same dependency install the release legs run: hmm.json -> haxelib,
+      # plus the fork patches setup/Main.hx applies.
+      - name: Install haxelib dependencies
+        shell: bash
+        run: |
+          haxelib setup "$GITHUB_WORKSPACE/.haxelib"
+          haxe -cp ./setup -main Main --interp
+
+      # --no-output is what makes this a type check instead of a build: haxe
+      # writes no C++, hxcpp is never invoked, and the platform's build()
+      # returns at its noOutput guard before packaging or linking. The windows
+      # target is checked because its defines (LUA_ALLOWED/HSCRIPT_ALLOWED,
+      # seiun_vulkan, ...) are the ones desktop players run; the type check
+      # itself is host-independent and needs no MSVC.
+      - name: Typecheck (Haxe only, no native build)
+        shell: bash
+        run: haxelib run lime build windows --haxeflag="--no-output"
