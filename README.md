@@ -94,7 +94,7 @@ This engine inevitably has its shortcomings. These engines provided valuable ref
 | macOS | Supported |
 | Linux | Supported |
 | Android | Supported (touch controls included) |
-| iOS | Builds, but untested — no guarantee it actually runs |
+| iOS | Builds locally, but untested — no guarantee it actually runs. **IPA releases are paused after v0.2.3**: too many bugs (unless someone is willing to submit a PR to help fix them) |
 | HTML5 / Web | Not available |
 
 ## Building

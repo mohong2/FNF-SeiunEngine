@@ -15,11 +15,15 @@ falls back to the commit the build run itself reports.
 
 Usage
 -----
-    python3 tools/release_hashes.py release [--fallback-commit f246ba0]
+    python3 tools/release_hashes.py release [--fallback-commit f246ba0] [--ios-skipped]
 
 `release` is the directory actions/download-artifact filled: one subdirectory per
 artifact. The markdown list goes to stdout; warnings stay on stderr so they only
 land in the workflow log.
+
+`--ios-skipped` omits the iOS row: iOS IPA publication is paused after v0.2.3
+(too many bugs unless someone submits a PR to help fix them), so a release in
+that range has no iOS manifest and must not claim an iOS build hash.
 """
 
 import argparse
@@ -28,6 +32,7 @@ import os
 import sys
 
 # (display label, artifact directory name) in the order the release page lists them.
+IOS_ARTIFACT = "SeiunEngine-ios-device-buildinfo"
 ENTRIES = [
     ("Linux x64", "SeiunEngine-linux-x64-symbols"),
     ("Windows x64", "SeiunEngine-windows-x64-symbols"),
@@ -35,7 +40,7 @@ ENTRIES = [
     ("macOS arm64 (experimental)", "SeiunEngine-mac-arm64-symbols"),
     ("Android arm64 (APK)", "SeiunEngine-android-arm64-symbols"),
     ("Android armv7 (APK)", "SeiunEngine-android-armv7-symbols"),
-    ("iOS Device (IPA)", "SeiunEngine-ios-device-buildinfo"),
+    ("iOS Device (IPA)", IOS_ARTIFACT),
 ]
 
 
@@ -62,12 +67,19 @@ def main(argv=None) -> int:
         default="",
         help="short commit to show when a platform has no build.json (older build run)",
     )
+    parser.add_argument(
+        "--ios-skipped",
+        action="store_true",
+        help="omit the iOS entry (IPA publication is paused after v0.2.3)",
+    )
     args = parser.parse_args(argv)
 
     fallback = args.fallback_commit.strip()
     rows = []
     missing = []
     for label, artifact in ENTRIES:
+        if args.ios_skipped and artifact == IOS_ARTIFACT:
+            continue
         value = read_hash(args.release_dir, artifact)
         if value is None:
             missing.append(label)

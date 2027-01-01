@@ -113,6 +113,14 @@ the contributor list changes:
 It reads `GITHUB_TOKEN` / `SEIUN_GITHUB_TOKEN` when present and never forwards the
 token to the avatar CDN.
 
+## iOS IPA release policy
+
+v0.2.3 is the last release that publishes an iOS IPA. Every later version skips
+the iOS release build in Actions: too many bugs, unless someone is willing to
+submit a PR to help fix them. `tools/ios_policy.py` is the single source of the
+rule — the build workflows use it to skip the job and drop any stray IPA, and the
+release body uses it to print the bilingual notice.
+
 ## Files
 
 | file | role |
@@ -120,6 +128,7 @@ token to the avatar CDN.
 | `crash.py` | everything above |
 | `SymbolsAfterBuild.hx` | `<postbuild>`: files this build's map/.pdb into the symbol store, writes `build-info.txt` + `build.json` |
 | `gen_contributors.py` | refreshes the offline GitHub-contributor snapshot and bundled avatars used by the credits screen |
+| `ios_policy.py` | iOS IPA release policy: v0.2.3 and earlier publish an IPA, later releases skip the iOS build and omit the iOS entry from the release's artifact hash list |
 
 ## Where else to read
 

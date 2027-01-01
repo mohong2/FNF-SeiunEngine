@@ -94,7 +94,7 @@ SeiunEngine（星云引擎，前身为 MohongEngine）是由 mo_hong 开发的 F
 | macOS | 支持 |
 | Linux | 支持 |
 | Android | 支持（含触控操作） |
-| iOS | 能编译，但未测试 —— 不保证能运行 |
+| iOS | 能编译，但未测试 —— 不保证能运行。**v0.2.3 之后暂停发布 IPA**：太多 bug 了（除非有人愿意提 PR 帮我修） |
 | HTML5 / 网页 | 不提供 |
 
 ## 构建

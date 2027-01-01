@@ -39,6 +39,7 @@ jobs:
     outputs:
       version_name: ${{ steps.parse.outputs.version_name }}
       commit_sha: ${{ steps.parse.outputs.commit_sha }}
+      ios_enabled: ${{ steps.parse.outputs.ios_enabled }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -48,6 +49,15 @@ jobs:
           VERSION=$(sed -n 's/.*<app[^>]*version="\([0-9][0-9A-Za-z._-]*\)".*/\1/p' Project.xml | head -n1)
           echo "version_name=$VERSION" >> "$GITHUB_OUTPUT"
           echo "commit_sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+          # iOS IPA 发布政策：v0.2.3 是最后一个发布 IPA 的版本，之后跳过 iOS 构建
+          # （太多 bug 了，除非有人愿意提 PR 帮我修）。规则由 tools/ios_policy.py
+          # 统一判断，构建、发布打包与发布页说明共用同一份结论。
+          # iOS IPA release policy: v0.2.3 is the last version that publishes an
+          # IPA; later releases skip the iOS build (too many bugs unless someone
+          # submits a PR to help fix them). tools/ios_policy.py owns the rule.
+          IOS_ENABLED=$(python3 tools/ios_policy.py enabled "$VERSION")
+          echo "ios_enabled=$IOS_ENABLED" >> "$GITHUB_OUTPUT"
+          echo "iOS IPA enabled: $IOS_ENABLED"
 
   linux:
     name: Linux x64
@@ -74,15 +84,18 @@ jobs:
     secrets: inherit
 
   ios:
-    name: iOS Device
+    name: 'iOS Device（v0.2.3 之后暂停：太多 bug 了，除非有人愿意提 PR 帮我修 / paused after v0.2.3: too many bugs unless someone is willing to submit a PR to help fix）'
     needs: prepare
+    if: ${{ needs.prepare.outputs.ios_enabled == 'true' }}
     uses: ./.github/workflows/build-ios.yml
     secrets: inherit
 
   create-release:
     name: Create Release
     needs: [prepare, linux, windows, macos, android, ios]
-    if: github.event.inputs.publish != 'none'
+    # iOS may be intentionally skipped after v0.2.3; every other platform must
+    # really succeed, and a failed/cancelled iOS leg still blocks publication.
+    if: ${{ !cancelled() && github.event.inputs.publish != 'none' && needs.prepare.result == 'success' && needs.linux.result == 'success' && needs.windows.result == 'success' && needs.macos.result == 'success' && needs.android.result == 'success' && (needs.ios.result == 'success' || needs.ios.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -110,6 +123,7 @@ jobs:
         env:
           VERSION: ${{ needs.prepare.outputs.version_name }}
           COMMIT: ${{ needs.prepare.outputs.commit_sha }}
+          IOS_ENABLED: ${{ needs.prepare.outputs.ios_enabled }}
         run: |
           set -euo pipefail
           if [ -z "${VERSION:-}" ]; then
@@ -119,6 +133,18 @@ jobs:
           rm -rf dist
           mkdir -p dist
           shopt -s nullglob
+
+          # iOS IPA 发布政策：v0.2.3 之后不再发布 IPA。即使构建产物里带了 IPA，
+          # 也不放进 dist（旧构建 run 或手动回放发布时同样拦截）。
+          # iOS IPA release policy: after v0.2.3 no IPA is published. Drop any
+          # IPA that an older build run still carried before packaging.
+          if [ "${IOS_ENABLED:-false}" != "true" ]; then
+            for f in release/*/*.ipa; do
+              [ -f "$f" ] || continue
+              echo "::warning::iOS IPA not published (publication paused after v0.2.3): $f"
+              rm -f "$f"
+            done
+          fi
 
           # ONE symbols archive for the whole release. Each job uploads its own
           # *-symbols artifact (they build on different operating systems, so they
@@ -172,6 +198,7 @@ jobs:
       - name: Prepare release body
         env:
           CUSTOM_NOTES: ${{ inputs.custom_notes }}
+          IOS_ENABLED: ${{ needs.prepare.outputs.ios_enabled }}
         run: |
           set -euo pipefail
           # Release notes priority:
@@ -209,10 +236,21 @@ jobs:
             printf '**完整更新日志 / Full Changelog**: [%s...%s](https://github.com/%s/compare/%s...%s)\n' \
               "$PREV_TAG" "$TAG_NAME" "$GITHUB_REPOSITORY" "$PREV_TAG" "$TAG_NAME"
           } >> release_body.md
+          # iOS IPA 自 v0.2.3 之后暂停发布：在发布页写明原因（中英双语）。
+          # The IPA is paused after v0.2.3: put the bilingual reason on the release page.
+          if [ "${IOS_ENABLED:-false}" != "true" ]; then
+            printf '\n' >> release_body.md
+            python3 tools/ios_policy.py notice >> release_body.md
+            printf '\n' >> release_body.md
+          fi
           # One hash per artifact, read from that platform's own build.json (written by
           # the <postbuild> hook after linking) instead of assuming all platforms agree.
           # tools/release_hashes.py explains the fallback for older build runs.
-          python3 tools/release_hashes.py release --fallback-commit "${{ needs.prepare.outputs.commit_sha }}" > artifacts.md
+          if [ "${IOS_ENABLED:-false}" != "true" ]; then
+            python3 tools/release_hashes.py release --fallback-commit "${{ needs.prepare.outputs.commit_sha }}" --ios-skipped > artifacts.md
+          else
+            python3 tools/release_hashes.py release --fallback-commit "${{ needs.prepare.outputs.commit_sha }}" > artifacts.md
+          fi
           cat >> release_body.md <<'EOF'
 
           ---
@@ -314,6 +352,7 @@ jobs:
           PUBLISH_INPUT: ${{ inputs.publish }}
           PREPARE_VERSION: ${{ needs.prepare.outputs.version_name }}
           PREPARE_COMMIT: ${{ needs.prepare.outputs.commit_sha }}
+          PREPARE_IOS_ENABLED: ${{ needs.prepare.outputs.ios_enabled }}
           PREPARE_RESULT: ${{ needs.prepare.result }}
           LINUX_RESULT: ${{ needs.linux.result }}
           WINDOWS_RESULT: ${{ needs.windows.result }}
@@ -356,19 +395,29 @@ jobs:
             esac
           }
 
-          OVERALL="构建成功，全部平台 job 均成功。"
+          IOS_ENABLED="${PREPARE_IOS_ENABLED:-}"
+          IOS_SKIPPED=0
+          if [ "$IOS_ENABLED" = "false" ]; then IOS_SKIPPED=1; fi
+          IOS_POLICY_SHORT="$(python3 tools/ios_policy.py short 2>/dev/null || true)"
+          if [ -z "$IOS_POLICY_SHORT" ]; then
+            IOS_POLICY_SHORT='iOS IPA 自 v0.2.3 之后暂停发布：bug 太多，除非有人愿意提 PR 帮我修 / iOS IPA publication paused after v0.2.3: too many bugs unless someone is willing to submit a PR to help fix them'
+          fi
+
+          OVERALL="构建成功，全部启用的平台 job 均成功。"
           if [ "$PREPARE_RESULT" != "success" ]; then
             OVERALL="版本解析 / prepare 未成功，构建未完成。"
-          elif [ "$LINUX_RESULT" != "success" ] || [ "$WINDOWS_RESULT" != "success" ] || [ "$MACOS_RESULT" != "success" ] || [ "$ANDROID_RESULT" != "success" ] || [ "$IOS_RESULT" != "success" ]; then
+          elif [ "$LINUX_RESULT" != "success" ] || [ "$WINDOWS_RESULT" != "success" ] || [ "$MACOS_RESULT" != "success" ] || [ "$ANDROID_RESULT" != "success" ] || { [ "$IOS_SKIPPED" -eq 0 ] && [ "$IOS_RESULT" != "success" ]; }; then
             failed=""
             [ "$LINUX_RESULT" = "success" ] || failed="$failed Linux x64、"
             [ "$WINDOWS_RESULT" = "success" ] || failed="$failed Windows x64、"
             [ "$MACOS_RESULT" = "success" ] || failed="$failed macOS Build、"
             [ "$ANDROID_RESULT" = "success" ] || failed="$failed Android Build、"
-            [ "$IOS_RESULT" = "success" ] || failed="$failed iOS Device、"
+            if [ "$IOS_SKIPPED" -eq 0 ] && [ "$IOS_RESULT" != "success" ]; then failed="$failed iOS Device、"; fi
             failed="${failed# }"
             failed="${failed%、}"
             OVERALL="构建未成功：$failed。"
+          elif [ "$IOS_SKIPPED" -eq 1 ]; then
+            OVERALL="构建成功（iOS 已按政策跳过 / iOS skipped by policy）：$IOS_POLICY_SHORT"
           fi
 
           if [ "$PUBLISH" = "none" ]; then
@@ -405,7 +454,9 @@ jobs:
           add_failed_row "Windows x64" "$WINDOWS_RESULT"
           add_failed_row "macOS Build" "$MACOS_RESULT"
           add_failed_row "Android Build" "$ANDROID_RESULT"
-          add_failed_row "iOS Device" "$IOS_RESULT"
+          if [ "$IOS_SKIPPED" -eq 0 ]; then
+            add_failed_row "iOS Device" "$IOS_RESULT"
+          fi
           if [ "$PUBLISH" != "none" ]; then
             add_failed_row "Create Release" "$RELEASE_RESULT"
           fi
@@ -422,8 +473,8 @@ jobs:
               if [ "$PREPARE_RESULT" != "success" ]; then
                 echo '- 版本解析失败时先检查 `Project.xml` 的 `<app ... version="...">` 以及 checkout 日志。'
               fi
-              if [ "$LINUX_RESULT" != "success" ] || [ "$WINDOWS_RESULT" != "success" ] || [ "$MACOS_RESULT" != "success" ] || [ "$ANDROID_RESULT" != "success" ] || [ "$IOS_RESULT" != "success" ]; then
-                echo '- 任一平台构建失败时，`Create Release` 会因 `needs` 未满足而被跳过，因此不会发布不完整的 Release；全部平台成功才会进入发布。'
+              if [ "$LINUX_RESULT" != "success" ] || [ "$WINDOWS_RESULT" != "success" ] || [ "$MACOS_RESULT" != "success" ] || [ "$ANDROID_RESULT" != "success" ] || { [ "$IOS_SKIPPED" -eq 0 ] && [ "$IOS_RESULT" != "success" ]; }; then
+                echo '- 任一启用的平台构建失败时，`Create Release` 会因 `needs` 未满足而被跳过，因此不会发布不完整的 Release；所有启用的平台成功才会进入发布（iOS 按政策跳过不算失败）。'
               fi
               if [ "$PUBLISH" != "none" ] && [ "$RELEASE_RESULT" != "success" ] && [ "$RELEASE_RESULT" != "skipped" ]; then
                 echo '- 构建已通过但发布失败时，先看 `Create Release` 日志；常见原因包括找不到上一个正式版 tag（Full Changelog）、发布正文生成失败、资产打包或上传失败。'
@@ -488,6 +539,10 @@ jobs:
               echo
             fi
             echo '> 正式 Release 正文还会在公告后追加 Build Info（各平台构建哈希）、崩溃符号说明与中国镜像链接，由 `Create Release` 生成；本预览不包含这些段落。'
+            if [ "$IOS_SKIPPED" -eq 1 ]; then
+              echo '>'
+              echo '> iOS 构建已按政策跳过：正式 Release 正文会追加暂停发布说明（中英双语），也不会包含 IPA 安装包。'
+            fi
             echo
             echo "---"
             echo
@@ -503,9 +558,16 @@ jobs:
             printf '| Windows x64 | %s |\n' "$(status_label "$WINDOWS_RESULT")"
             printf '| macOS Build | %s |\n' "$(status_label "$MACOS_RESULT")"
             printf '| Android Build | %s |\n' "$(status_label "$ANDROID_RESULT")"
-            printf '| iOS Device | %s |\n' "$(status_label "$IOS_RESULT")"
+            if [ "$IOS_SKIPPED" -eq 1 ]; then
+              printf '| iOS Device | 已跳过 / skipped（v0.2.3 之后暂停发布 IPA） |\n'
+            else
+              printf '| iOS Device | %s |\n' "$(status_label "$IOS_RESULT")"
+            fi
             printf '| Create Release | %s |\n' "$(status_label "$RELEASE_RESULT")"
             echo
+            if [ "$IOS_SKIPPED" -eq 1 ]; then
+              printf '> **iOS 构建已跳过 / iOS build skipped**：%s\n>\n' "$IOS_POLICY_SHORT"
+            fi
             printf '完整日志：[运行页](%s)\n\n' "$RUN_URL"
           } >> "$SUMMARY"
 
@@ -601,6 +663,7 @@ jobs:
         env:
           PREPARE_VERSION: ${{ needs.prepare.outputs.version_name }}
           PREPARE_COMMIT: ${{ needs.prepare.outputs.commit_sha }}
+          PREPARE_IOS_ENABLED: ${{ needs.prepare.outputs.ios_enabled }}
           PREPARE_RESULT: ${{ needs.prepare.result }}
           LINUX_RESULT: ${{ needs.linux.result }}
           WINDOWS_RESULT: ${{ needs.windows.result }}
@@ -628,7 +691,11 @@ jobs:
             printf '| Windows x64 | %s |\n' "${WINDOWS_RESULT:-unknown}"
             printf '| macOS Build | %s |\n' "${MACOS_RESULT:-unknown}"
             printf '| Android Build | %s |\n' "${ANDROID_RESULT:-unknown}"
-            printf '| iOS Device | %s |\n' "${IOS_RESULT:-unknown}"
+            if [ "${PREPARE_IOS_ENABLED:-}" = "false" ]; then
+              printf '| iOS Device | 已跳过 / skipped（v0.2.3 之后暂停发布 IPA：bug 太多，除非有人愿意提 PR 帮我修） |\n'
+            else
+              printf '| iOS Device | %s |\n' "${IOS_RESULT:-unknown}"
+            fi
             printf '| Create Release | %s |\n' "${RELEASE_RESULT:-unknown}"
             echo
             echo "请到运行页面查看各 job 日志、构建产物与发布结果。"

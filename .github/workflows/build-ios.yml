@@ -1,5 +1,10 @@
 name: iOS Build
 
+# NOTE: release builds skip this workflow for versions after v0.2.3 — iOS IPA
+# publication is paused (too many bugs unless someone submits a PR to help fix
+# them; see tools/ios_policy.py). Direct dispatch here is only for test builds
+# and does not create or publish a GitHub Release.
+
 on:
   workflow_call:
   workflow_dispatch:
