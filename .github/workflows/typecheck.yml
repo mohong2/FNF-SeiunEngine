@@ -3,7 +3,10 @@ name: Typecheck
 # Every push to main and every pull request runs the full engine type check.
 # LIME is told to pass --no-output to Haxe, so Project.xml is expanded exactly
 # like the release build (all defines, macros and class paths), the Haxe
-# compiler type-checks the whole tree, and nothing is generated or linked.
+# compiler type-checks the whole tree, and no game code is generated or linked.
+# Each leg checks the target it runs on: windows and linux desktop cover the
+# two define sets the scripts compile under (LUA_ALLOWED, HSCRIPT_ALLOWED,
+# MODS_ALLOWED, ...) plus the code guarded by that target's #if blocks.
 on:
   push:
     branches: [main]
@@ -21,10 +24,20 @@ env:
 
 jobs:
   typecheck:
-    name: Full engine typecheck
-    # Pinned like the release legs: the image (and the haxelib/git it ships)
-    # is an input nobody versions in git.
-    runs-on: ubuntu-24.04
+    name: Typecheck ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            os: windows-2025
+            target: windows
+          - name: Linux x64
+            os: ubuntu-24.04
+            target: linux
+    # Pinned like the release legs: the image (and the haxelib/git and
+    # compiler it ships) is an input nobody versions in git.
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -39,7 +52,8 @@ jobs:
       # headers through X11/Xlib.h - without these packages it fails at minute
       # one and the bootstrap leaves the step waiting until the job timeout.
       # Same packages the release Linux leg installs in build-desktop.
-      - name: Install system dependencies
+      - name: Install system dependencies (Linux)
+        if: matrix.os == 'ubuntu-24.04'
         shell: bash
         run: |
           sudo apt-get update \
@@ -61,11 +75,11 @@ jobs:
           haxe -cp ./setup -main Main --interp
 
       # --no-output is what makes this a type check instead of a build: haxe
-      # writes no C++, hxcpp is never invoked, and the platform's build()
-      # returns at its noOutput guard before packaging or linking. The windows
-      # target is checked because its defines (LUA_ALLOWED/HSCRIPT_ALLOWED,
-      # seiun_vulkan, ...) are the ones desktop players run; the type check
-      # itself is host-independent and needs no MSVC.
-      - name: Typecheck (Haxe only, no native build)
+      # writes no C++ and hxcpp never compiles the game; the platform's build()
+      # returns at its noOutput guard before packaging or linking. The target
+      # has to match the runner's host platform: even with --no-output lime's
+      # update phase copies that target's ndll/ and the fork only has the
+      # host's (targeting windows from ubuntu died on ndll/Windows64/lime.ndll).
+      - name: Typecheck (${{ matrix.target }}, Haxe only)
         shell: bash
-        run: haxelib run lime build windows --haxeflag="--no-output"
+        run: haxelib run lime build ${{ matrix.target }} -64 --haxeflag="--no-output"
