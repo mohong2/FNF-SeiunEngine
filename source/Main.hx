@@ -1093,19 +1093,6 @@ class Main extends Sprite
 	 * had to be taken away from OpenGL before the attempt, so there is nothing left to fall
 	 * back into and the process has to restart.
 	 */
-	static function showRenderThreadRecovered():Void
-	{
-		try
-		{
-			backend.Dialog.show(
-				Language.get('renderThread.recovered.title', 'Render Thread'),
-				Language.get('renderThread.recovered.message',
-					'The previous launch stopped before the render thread was ready, so the render thread is off for this session and the setting has been turned off.'),
-				'Warning');
-		}
-		catch (e:Dynamic) {}
-	}
-
 	static function showVulkanFallback(reason:String, beforeCommit:Bool):Void
 	{
 		var head:String;
@@ -1160,6 +1147,20 @@ class Main extends Sprite
 		catch (e:Dynamic) {}
 	}
 	#end
+
+	/** 上一次启动时渲染线程没撑到就绪被自动关闭时给玩家的提示；所有平台都可能发生，与 Vulkan 无关。 */
+	static function showRenderThreadRecovered():Void
+	{
+		try
+		{
+			backend.Dialog.show(
+				Language.get('renderThread.recovered.title', 'Render Thread'),
+				Language.get('renderThread.recovered.message',
+					'The previous launch stopped before the render thread was ready, so the render thread is off for this session and the setting has been turned off.'),
+				'Warning');
+		}
+		catch (e:Dynamic) {}
+	}
 
 	/**
 	 * Installs the desktop background-dim focus handling and re-evaluates it.
