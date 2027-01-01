@@ -833,6 +833,13 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 		}
 		if (_song.mania == null) _song.mania = Note.defaultMania;
 		PlayState.mania = EKData.clampMania(_song.mania);
+		// 原版 week6 等谱面不带 stage 字段：进入编辑器时先补默认场景并同步像素标记，
+		// 否则场景下拉为空、Note/受体仍按普通材质创建。
+		if (_song.stage == null || _song.stage.length < 1)
+			_song.stage = StageData.defaultStageForSong(_song.song);
+		var startStageFile = StageData.getStageFile(_song.stage);
+		PlayState.isPixelStage = (startStageFile != null) ? startStageFile.isPixelStage : false;
+		StageData.loadDirectory(_song);
 		TraceManager.info('trace.editor.create', 'ChartingState create() #{} mania={} notes={}', [Math.floor(FlxG.random.float(0, 100000)), getMania(), _song.notes.length]);
 
 		// Paths.clearMemory();
@@ -1217,14 +1224,17 @@ openSubState(new Prompt('This action will clear current progress.\n\nProceed?', 
 		#end
 
 		if(stages.length < 1) stages.push('stage');
+		// 当前场景不在列表里（老/模组场景）时补进下拉列表，避免 selectedLabel 找不到而显示空白
+		if(_song.stage != null && _song.stage.length > 0 && !stages.contains(_song.stage)) stages.push(_song.stage);
 
 		stageDropDown = new PsychUIDropDownMenu(player1DropDown.x + 140, player1DropDown.y, stages, function(index:Int, label:String)
 		{
 			_song.stage = stages[index];
 			markUnsaved();
 			StageData.loadDirectory(_song);
-			var sf = StageData.getStageFile(stages[index]);
-			if(sf != null) PlayState.isPixelStage = sf.isPixelStage;
+			var sf = StageData.getStageFile(_song.stage);
+			PlayState.isPixelStage = (sf != null) ? sf.isPixelStage : false;
+			rebuildStrumNotes();
 			updateGrid();
 		});
 		stageDropDown.textObj.font = 'assets/fonts/editors.ttf';
@@ -4041,6 +4051,12 @@ function setupNoteData(i:Array<Dynamic>, isNextSection:Bool):Note
 		if(PlayState.SONG.arrowSkin == null) PlayState.SONG.arrowSkin = '';
 		if(PlayState.SONG.splashSkin == null) PlayState.SONG.splashSkin = 'noteSplashes';
 
+		// 打开谱面后按补全后的 stage 同步像素标记（loadChart 的 grid/Note 会用到）
+		if(PlayState.SONG.stage == null || PlayState.SONG.stage.length < 1)
+			PlayState.SONG.stage = StageData.defaultStageForSong(PlayState.SONG.song);
+		var loadedStageFile = StageData.getStageFile(PlayState.SONG.stage);
+		PlayState.isPixelStage = (loadedStageFile != null) ? loadedStageFile.isPixelStage : false;
+		StageData.loadDirectory(PlayState.SONG);
 		MusicBeatState.resetState();
 	}
 

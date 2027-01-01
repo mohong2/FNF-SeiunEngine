@@ -61,9 +61,15 @@ class StrumNote extends FlxSprite
 	}
 
 	private var player:Int;
-	/** 箭头帧的渲染宽高锚点（缩放后）；width/height 仍保留给布局与脚本兼容。 */
-	private var anchorWidth:Float = 0;
-	private var anchorHeight:Float = 0;
+	/**
+	 * 箭头帧（static 动画首帧）的未缩放尺寸。
+	 *
+	 * 早先这里缓存的是「缩放后的锚点尺寸」，但编辑器会把箭头重新 setGraphicSize 到网格大小，
+	 * 之后再 playAnim('static')（如停止播放、切 vortex）仍用旧缩放算 offset，箭头就会整体
+	 * 偏出网格约 34px。这里改存源尺寸，每次 alignToAnchor 都按当前 scale 重算。
+	 */
+	private var anchorSourceWidth:Float = 0;
+	private var anchorSourceHeight:Float = 0;
 
 	public var texture(default, set):String = null;
 	private function set_texture(value:String):String {
@@ -125,8 +131,8 @@ class StrumNote extends FlxSprite
 	{
 		var lastAnim:String = null;
 		if(animation.curAnim != null) lastAnim = animation.curAnim.name;
-		anchorWidth = 0;
-		anchorHeight = 0;
+		anchorSourceWidth = 0;
+		anchorSourceHeight = 0;
 
 		// Note skin selection: append the chosen noteSkin to the texture name when the file exists.
 		// Same order as Note.reloadNote: try the direct suffix first (legacy NOTE_assets-<skin> /
@@ -179,9 +185,9 @@ class StrumNote extends FlxSprite
 		// 模组图集可能把 hold end/hold piece 放在最前面（GlitchNotesPBF.xml、ItsTurnNote.xml 都是如此）。
 		// 此时 setGraphicSize 读到的 width 是长条帧宽度，直接拿它当箭头居中锚点会让受体
 		// 向左上收缩，音符箭头却仍按自己的箭头帧绘制 —— 在画面上就是箭头相对长条偏右偏下。
-		// 这里记录 static 箭头帧的缩放后尺寸；alignToAnchor() 之后按这个锚点
-		// 对齐 press/confirm 等不同大小的帧，箭头仍围绕同一个轨道中心变化。
-		if (!PlayState.isPixelStage && frames != null)
+		// 这里记录 static 箭头帧的未缩放尺寸；alignToAnchor() 每次按当前 scale 重算，
+		// 既对齐 press/confirm 等不同大小的帧，也能跟上编辑器改过的缩放。
+		if (frames != null)
 		{
 			var staticAnim = animation.getByName('static');
 			if (staticAnim != null && staticAnim.frames != null && staticAnim.frames.length > 0)
@@ -189,15 +195,15 @@ class StrumNote extends FlxSprite
 				var staticFrame = frames.frames[staticAnim.frames[0]];
 				if (staticFrame != null)
 				{
-					anchorWidth = Math.abs(scale.x) * staticFrame.sourceSize.x;
-					anchorHeight = Math.abs(scale.y) * staticFrame.sourceSize.y;
+					anchorSourceWidth = staticFrame.sourceSize.x;
+					anchorSourceHeight = staticFrame.sourceSize.y;
 				}
 			}
 		}
-		if (anchorWidth <= 0 || anchorHeight <= 0)
+		if (anchorSourceWidth <= 0 || anchorSourceHeight <= 0)
 		{
-			anchorWidth = width;
-			anchorHeight = height;
+			anchorSourceWidth = frameWidth;
+			anchorSourceHeight = frameHeight;
 		}
 		alignToAnchor();
 
@@ -270,8 +276,8 @@ class StrumNote extends FlxSprite
 	/** 用 static 箭头帧的缩放后锚点居中，press/confirm 换帧时轨道中心不会跟着变。 */
 	function alignToAnchor():Void
 	{
-		var targetW:Float = (anchorWidth > 0) ? anchorWidth : width;
-		var targetH:Float = (anchorHeight > 0) ? anchorHeight : height;
+		var targetW:Float = ((anchorSourceWidth > 0) ? anchorSourceWidth : frameWidth) * Math.abs(scale.x);
+		var targetH:Float = ((anchorSourceHeight > 0) ? anchorSourceHeight : frameHeight) * Math.abs(scale.y);
 		offset.x = (frameWidth - targetW) * 0.5;
 		offset.y = (frameHeight - targetH) * 0.5;
 		centerOrigin();

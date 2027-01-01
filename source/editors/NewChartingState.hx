@@ -302,6 +302,23 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 	var waveformSprite:FlxSprite;
 	var scrollY:Float = 0;
 
+	// ── 右侧全谱鸟瞰图 (minimap) ──
+	var minimapBg:FlxSprite;
+	var minimapSection:FlxSprite;
+	var minimapCursor:FlxSprite;
+	var minimapWidth:Int = 18;
+	var minimapHeight:Int = 0;
+	var minimapY:Float = 72;
+	var minimapTotalTime:Float = 1;
+	var _minimapDirty:Bool = true;
+	var _minimapDragging:Bool = false;
+	var _minimapHover:Bool = false;
+	var _minimapDragSec:Int = -1;
+	var _minimapSig:String = '';
+	var sectionLabels:Array<FlxText> = [];
+	static inline var MINIMAP_PAD:Int = 2;
+	static inline var MINIMAP_GAP:Int = 8;
+	
 	// ── 网格移动动画 (小节切换 / 滚轮吸附) ──
 	/**
 	 * 网格正在平滑移动到的音乐时间 (音乐时间域, 不含 Conductor.offset)。
@@ -448,6 +465,8 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 			PlayState.mania = EKData.clampMania(PlayState.SONG.mania);
 			GRID_COLUMNS_PER_PLAYER = Note.ammo[PlayState.mania];
 			syncGridSize();
+			// 从游戏内按 7 进入时先把 scene/stage 与像素标记同步好，后面重建受体和 Note 才不会用错材质
+			syncStageState();
 		}
 		TraceManager.info('trace.editor.create2', 'NewChartingState create() #{} mania={} notes={}', [Math.floor(FlxG.random.float(0, 100000)), PlayState.mania, PlayState.SONG != null ? PlayState.SONG.notes.length : 0]);
 
@@ -494,6 +513,8 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 
 		rebuildStrumNotes();
 		buildEditorUI();
+		createMinimap();
+		createSectionLabels();
 		super.create();
 	}
 
@@ -891,6 +912,10 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 				gridColorsOther = [0xFF5F5F5F, 0xFF4A4A4A];
 		}
 
+		// 连续视图：相邻 section 也使用同一套网格配色，不再用深色块分隔
+		gridColorsOther = gridColors.copy();
+		_minimapDirty = true;
+		
 		if(theme != oldTheme || theme == CUSTOM)
 		{
 			if(gridBg != null)
@@ -1017,6 +1042,15 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 		playerDropDown.selectedLabel = PlayState.SONG.player1;
 		opponentDropDown.selectedLabel = PlayState.SONG.player2;
 		girlfriendDropDown.selectedLabel = PlayState.SONG.gfVersion;
+		// 原版 week6 等未写 stage 的谱面已经由 syncStageState 补成 school/schoolEvil；
+		// 若场景列表没收录该场景（旧列表/模组），也补进去，避免下拉框选中失败显示空白。
+		if(stageDropDown != null && PlayState.SONG.stage != null && PlayState.SONG.stage.length > 0
+			&& stageDropDown.list.indexOf(PlayState.SONG.stage) < 0)
+		{
+			var stageList:Array<String> = stageDropDown.list.copy();
+			stageList.push(PlayState.SONG.stage);
+			stageDropDown.list = stageList;
+		}
 		stageDropDown.selectedLabel = PlayState.SONG.stage;
 		StageData.loadDirectory(PlayState.SONG);
 
@@ -1038,6 +1072,22 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 	var outputAlpha:Float = 0;
 	var songFinished:Bool = false;
 
+	/**
+	 * 保证 PlayState.SONG.stage 非空，并按舞台文件重新同步 PlayState.isPixelStage。
+	 *
+	 * 从游戏内按 7 进入编辑器 / 打开原版 week6 谱面时，SONG 可能是不带 stage 字段的 JSON，
+	 * 之前直接拿空 stage 去选下拉框，结果场景显示为空、isPixelStage 也没跟着切，
+	 * 网格里的 Note 和受体仍是普通材质。这里统一补全并刷新像素标记。
+	 */
+	function syncStageState():Void
+	{
+		if(PlayState.SONG == null) return;
+		if(PlayState.SONG.stage == null || PlayState.SONG.stage.length < 1)
+			PlayState.SONG.stage = StageData.defaultStageForSong(PlayState.SONG.song);
+		var sf:StageFile = StageData.getStageFile(PlayState.SONG.stage);
+		PlayState.isPixelStage = (sf != null) ? sf.isPixelStage : false;
+	}
+	
 	#if android
 	var _longPressNote:MetaNote = null;
 	var _longPressTimer:Float = 0;
@@ -1080,6 +1130,9 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 			return;
 		}
 
+		// 鸟瞰图拖动优先于网格交互（位置在网格外，但拖动可能划过网格区域）
+		updateMinimapInput();
+		
 		// 多k: Change Mania 事件键数输入结束后执行一次重编码 + 网格重建
 		var focusOnEventInput:Bool = (PsychUIInputText.focusOn == value1InputText || PsychUIInputText.focusOn == value2InputText);
 		if(focusOnEventInput) _eventInputFocused = true;
@@ -1653,7 +1706,7 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 			else if(FlxG.mouse.justMoved)
 				updateSelectionBox();
 		}
-		else if(FlxG.mouse.pressedRight && (FlxG.mouse.deltaScreenX != 0 || FlxG.mouse.deltaScreenY != 0))
+		else if(FlxG.mouse.pressedRight && !_minimapHover && (FlxG.mouse.deltaScreenX != 0 || FlxG.mouse.deltaScreenY != 0))
 		{
 			selectionBox.setPosition(FlxG.mouse.screenX, FlxG.mouse.screenY);
 			selectionStart.set(FlxG.mouse.screenX, FlxG.mouse.screenY);
@@ -1663,6 +1716,7 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 		
 		if(FlxG.mouse.justPressed && (FlxG.mouse.overlaps(mainBox.bg) || FlxG.mouse.overlaps(infoBox.bg)
 			|| (classicBox != null && layoutId == ChartEditorLayout.CLASSIC && FlxG.mouse.overlaps(classicBox.bg))
+			|| _minimapHover
 			#if (android || desktop)
 			|| (virtualPad != null && virtualPad.isMouseOverAnyButton())
 			#end
@@ -1989,8 +2043,9 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 			{
 				for (note in curRenderedNotes)
 				{
-					if(note == null || note.isEvent) continue;
-					note.alpha = (note.strumTime >= songPos) ? 1 : 0.6;
+					if(note == null) continue;
+					// 连续视图：不再按播放时间/所在 section 调整明暗，所有 Note 统一亮度
+					note.alpha = 1;
 				}
 				_noteAlphaDirty = false;
 			}
@@ -2001,29 +2056,35 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 				var hitSoundPlayer:Bool = (hitsoundPlayerStepper.value > 0);
 				var hitSoundOpp:Bool = (hitsoundOpponentStepper.value > 0);
 				var vortexPlaying:Bool = (vortexEnabled && playing);
-				for (note in curRenderedNotes)
+				// 跨 section 边界的那一帧，边界前/后几毫秒的 Note 会被移到 behindRenderedNotes；
+				// 只扫 curRenderedNotes 会漏掉它们（表现为经过时不亮、没有打击音，像不存在一样）。
+				var noteGroups:Array<FlxTypedGroup<MetaNote>> = [curRenderedNotes, behindRenderedNotes];
+				for (group in noteGroups)
 				{
-					if(note == null || note.isEvent) continue;
-					if(songPos > note.strumTime && lastTime <= note.strumTime)
+					for (note in group)
 					{
-						if(hitSoundPlayer && note.mustPress)
+						if(note == null || note.isEvent) continue;
+						if(songPos > note.strumTime && lastTime <= note.strumTime)
 						{
-							FlxG.sound.play(Paths.sound('hitsound'), hitsoundPlayerStepper.value);
-							hitSoundPlayer = false;
-						}
-						else if(hitSoundOpp && !note.mustPress)
-						{
-							FlxG.sound.play(Paths.sound('hitsound'), hitsoundOpponentStepper.value);
-							hitSoundOpp = false;
-						}
-
-						if(vortexPlaying)
-						{
-							var strumNote:StrumNote = strumLineNotes.members[note.songData[1]];
-							if(strumNote != null)
+							if(hitSoundPlayer && note.mustPress)
 							{
-								strumNote.playAnim('confirm', true);
-								strumNote.resetAnim = Math.max(Conductor.stepCrochet * 1.25, note.sustainLength) / 1000 / playbackRate;
+								FlxG.sound.play(Paths.sound('hitsound'), hitsoundPlayerStepper.value);
+								hitSoundPlayer = false;
+							}
+							else if(hitSoundOpp && !note.mustPress)
+							{
+								FlxG.sound.play(Paths.sound('hitsound'), hitsoundOpponentStepper.value);
+								hitSoundOpp = false;
+							}
+
+							if(vortexPlaying)
+							{
+								var strumNote:StrumNote = strumLineNotes.members[note.songData[1]];
+								if(strumNote != null)
+								{
+									strumNote.playAnim('confirm', true);
+									strumNote.resetAnim = Math.max(Conductor.stepCrochet * 1.25, note.sustainLength) / 1000 / playbackRate;
+								}
 							}
 						}
 					}
@@ -2097,6 +2158,7 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 
 		FlxG.camera.scroll.y = scrollY;
 		camUI.scroll.y = 0;
+		updateMinimapVisual();
 		lastFocus = PsychUIInputText.focusOn;
 	}
 
@@ -2192,6 +2254,269 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 		return dataCopy;
 	}
 
+	// ========================================================================
+	// 右侧全谱鸟瞰图：整个谱面的 section/Note 密度总览，鼠标按下或拖动跳转 section
+	// ========================================================================
+	function createMinimap():Void
+	{
+		if(minimapBg != null) return;
+		minimapWidth = 18;
+		minimapY = 72;
+		minimapHeight = Std.int(Math.max(140, FlxG.height - 144));
+		minimapBg = new FlxSprite(0, minimapY).makeGraphic(minimapWidth, minimapHeight, 0xFF141414);
+		minimapBg.antialiasing = false;
+		minimapBg.scrollFactor.set();
+		minimapBg.cameras = [camUI];
+		minimapBg.alpha = 0.86;
+		add(minimapBg);
+		
+		minimapSection = new FlxSprite(0, minimapY).makeGraphic(minimapWidth, 1, 0xFFFFB300);
+		minimapSection.antialiasing = false;
+		minimapSection.scrollFactor.set();
+		minimapSection.cameras = [camUI];
+		minimapSection.alpha = 0.38;
+		add(minimapSection);
+		
+		minimapCursor = new FlxSprite(0, minimapY).makeGraphic(minimapWidth + 2, 2, FlxColor.WHITE);
+		minimapCursor.antialiasing = false;
+		minimapCursor.scrollFactor.set();
+		minimapCursor.cameras = [camUI];
+		minimapCursor.alpha = 0.95;
+		add(minimapCursor);
+		
+		_minimapSig = '';
+		_minimapDirty = true;
+		positionMinimap();
+	}
+	
+	function positionMinimap():Void
+	{
+		if(minimapBg == null || gridBg == null) return;
+		var gridRight:Float = gridBg.x + maxGridWidth();
+		var panelLeft:Float = FlxG.width - 8;
+		if(mainBox != null && mainBox.visible) panelLeft = Math.min(panelLeft, mainBox.x);
+		if(layoutId == ChartEditorLayout.CLASSIC && classicBox != null && classicBox.visible)
+			panelLeft = Math.min(panelLeft, classicBox.x);
+		var minX:Float = 4;
+		var maxX:Float = Math.max(minX, FlxG.width - minimapWidth - 8);
+		var x:Float = gridRight + MINIMAP_GAP;
+		if(x + minimapWidth > panelLeft - 4)
+		{
+			var leftX:Float = gridBg.x - minimapWidth - MINIMAP_GAP;
+			x = (leftX >= minX) ? leftX : (panelLeft - minimapWidth - 4);
+		}
+		x = Math.round(FlxMath.bound(x, minX, maxX));
+		minimapBg.x = x;
+		minimapBg.y = minimapY;
+		minimapSection.x = x;
+		minimapCursor.x = x - 1;
+	}
+	
+	function getMinimapTotalTime():Float
+	{
+		if(cachedSectionTimes == null || cachedSectionTimes.length < 1) return 1;
+		// cachedSectionTimes 末尾是整张谱面的结束时间（含为补齐音频而生成的空白 section）。
+		// 最后一个空白 section 往往超出音频末尾，鸟瞰图必须按真实音频长度收尾，
+		// 否则音乐已经结束，底部还会多出一小段空 section。
+		var end:Float = cachedSectionTimes[cachedSectionTimes.length - 1];
+		if(FlxG.sound.music != null && FlxG.sound.music.length > 0)
+			end = Math.min(end, FlxG.sound.music.length);
+		return Math.max(end, 1);
+	}
+	
+	inline function minimapInnerHeight():Float
+	{
+		return Math.max(1, (minimapBg != null ? minimapBg.height : 0) - MINIMAP_PAD * 2);
+	}
+	
+	function minimapTimeToLocalY(time:Float):Float
+	{
+		var f:Float = FlxMath.bound(time / Math.max(1, minimapTotalTime), 0, 1);
+		return MINIMAP_PAD + f * minimapInnerHeight();
+	}
+	
+	function minimapLocalYToTime(localY:Float):Float
+	{
+		var f:Float = (localY - MINIMAP_PAD) / minimapInnerHeight();
+		return FlxMath.bound(f, 0, 0.999999) * Math.max(1, minimapTotalTime);
+	}
+	
+	function minimapSignature():String
+	{
+		if(PlayState.SONG == null) return '';
+		var total:Int = Math.round(getMinimapTotalTime() * 1000);
+		return notes.length + ':' + events.length + ':' + PlayState.SONG.notes.length + ':' + cachedSectionTimes.length + ':' + total + ':' + Std.int(PlayState.mania) + ':' + (PlayState.isPixelStage ? 'p' : 'n');
+	}
+	
+	function refreshMinimap():Void
+	{
+		if(minimapBg == null || PlayState.SONG == null) return;
+		var bmp = minimapBg.pixels;
+		if(bmp == null) return;
+		var w:Int = Std.int(minimapBg.frameWidth);
+		var h:Int = Std.int(minimapBg.frameHeight);
+		if(w < 1 || h < 1) return;
+		minimapTotalTime = getMinimapTotalTime();
+		var rect:Rectangle = new Rectangle();
+		rect.setTo(0, 0, w, h);
+		bmp.fillRect(rect, 0xFF161616);
+		bmp.fillRect(new Rectangle(0, 0, w, 1), 0xFF707070);
+		bmp.fillRect(new Rectangle(0, h - 1, w, 1), 0xFF707070);
+		bmp.fillRect(new Rectangle(0, 0, 1, h), 0xFF707070);
+		bmp.fillRect(new Rectangle(w - 1, 0, 1, h), 0xFF707070);
+		
+		var secCount:Int = (cachedSectionTimes != null) ? cachedSectionTimes.length : 0;
+		for(i in 1...secCount)
+		{
+			var ly:Int = Std.int(Math.round(minimapTimeToLocalY(cachedSectionTimes[i])));
+			if(ly >= MINIMAP_PAD && ly < h - MINIMAP_PAD)
+				bmp.fillRect(new Rectangle(0, ly, w, 1), 0xFF8C8C8C);
+		}
+		
+		var density:Array<Int> = [for (_ in 0...h) 0];
+		for(n in notes)
+		{
+			if(n == null || n.isEvent) continue;
+			var ly:Int = Std.int(Math.round(minimapTimeToLocalY(n.strumTime)));
+			if(ly >= MINIMAP_PAD && ly < h - MINIMAP_PAD) density[ly]++;
+		}
+		for(y in MINIMAP_PAD...h - MINIMAP_PAD)
+		{
+			var d:Int = density[y];
+			if(d <= 0) continue;
+			var bw:Int = Std.int(Math.min(w - 4, 2 + d * 2));
+			bmp.fillRect(new Rectangle(w - 2 - bw, y, bw, 1), 0xFF66D9FF);
+		}
+		for(e in events)
+		{
+			if(e == null) continue;
+			var ly:Int = Std.int(Math.round(minimapTimeToLocalY(e.strumTime)));
+			if(ly >= MINIMAP_PAD && ly < h - MINIMAP_PAD)
+				bmp.fillRect(new Rectangle(2, ly, 3, 1), 0xFFFFB300);
+		}
+		minimapBg.dirty = true;
+		_minimapSig = minimapSignature();
+		_minimapDirty = false;
+	}
+	
+	function sectionAtMinimapTime(time:Float):Int
+	{
+		if(cachedSectionTimes == null || cachedSectionTimes.length < 1) return 0;
+		var maxSec:Int = cachedSectionTimes.length - 1;
+		if(PlayState.SONG != null && PlayState.SONG.notes != null)
+			maxSec = Std.int(Math.min(maxSec, PlayState.SONG.notes.length - 1));
+		maxSec = Std.int(Math.max(0, maxSec));
+		var sec:Int = 0;
+		for(i in 0...cachedSectionTimes.length)
+		{
+			if(cachedSectionTimes[i] <= time + 0.01) sec = i;
+			else break;
+		}
+		return Std.int(FlxMath.bound(sec, 0, maxSec));
+	}
+	
+	function jumpToSectionFromMinimap(sec:Int):Void
+	{
+		if(FlxG.sound.music == null || cachedSectionTimes == null || sec < 0 || sec >= cachedSectionTimes.length) return;
+		if(FlxG.sound.music.playing) setSongPlaying(false);
+		stopGridNav();
+		FlxTween.cancelTweensOf(FlxG.sound.music);
+		var maxTime:Float = Math.max(0, FlxG.sound.music.length - 1);
+		var target:Float = FlxMath.bound(cachedSectionTimes[sec] - Conductor.offset + 0.05, 0, maxTime);
+		FlxG.sound.music.time = target;
+		Conductor.songPosition = FlxMath.bound(target + Conductor.offset, 0, maxTime);
+		if(sec != curSec) loadSection(sec);
+		updateScrollY();
+	}
+	
+	function updateMinimapInput():Void
+	{
+		if(minimapBg == null) return;
+		var mx:Float = FlxG.mouse.screenX;
+		var my:Float = FlxG.mouse.screenY;
+		var over:Bool = mx >= minimapBg.x && mx <= minimapBg.x + minimapWidth
+			&& my >= minimapBg.y && my <= minimapBg.y + minimapHeight;
+		_minimapHover = over;
+		if(FlxG.mouse.justPressed && over)
+		{
+			_minimapDragging = true;
+			_minimapDragSec = -1;
+		}
+		if(_minimapDragging && !FlxG.mouse.pressed)
+			_minimapDragging = false;
+		if(!_minimapDragging) return;
+		ignoreClickForThisFrame = true;
+		var localY:Float = FlxMath.bound(my - minimapBg.y, MINIMAP_PAD, minimapBg.height - MINIMAP_PAD);
+		var time:Float = minimapLocalYToTime(localY);
+		var sec:Int = sectionAtMinimapTime(time);
+		if(sec != _minimapDragSec)
+		{
+			_minimapDragSec = sec;
+			jumpToSectionFromMinimap(sec);
+		}
+	}
+	
+	function updateMinimapVisual():Void
+	{
+		if(minimapBg == null) return;
+		positionMinimap();
+		minimapTotalTime = getMinimapTotalTime();
+		var sig:String = minimapSignature();
+		if(_minimapDirty || sig != _minimapSig) refreshMinimap();
+		if(cachedSectionTimes != null && cachedSectionTimes.length > 0 && PlayState.SONG != null && PlayState.SONG.notes != null)
+		{
+			var sec:Int = Std.int(FlxMath.bound(curSec, 0, Math.min(cachedSectionTimes.length - 1, PlayState.SONG.notes.length - 1)));
+			var startT:Float = cachedSectionTimes[sec];
+			var endT:Float = (sec + 1 < cachedSectionTimes.length) ? cachedSectionTimes[sec + 1] : minimapTotalTime;
+			var y0:Float = minimapBg.y + minimapTimeToLocalY(startT);
+			var y1:Float = minimapBg.y + minimapTimeToLocalY(endT);
+			minimapSection.y = y0;
+			minimapSection.scale.set(1, Math.max(1, (y1 - y0) / Math.max(1, minimapSection.frameHeight)));
+			minimapSection.updateHitbox();
+		}
+		var songT:Float = FlxMath.bound(Conductor.songPosition, 0, minimapTotalTime);
+		minimapCursor.y = Math.round(minimapBg.y + minimapTimeToLocalY(songT) - minimapCursor.height / 2);
+		updateSectionLabels();
+	}
+	
+	/** 在网格左侧显示 Section 编号，配合网格顶部的宽色带让分段更醒目。 */
+	function createSectionLabels():Void
+	{
+		for(i in 0...3)
+		{
+			var label:FlxText = new FlxText(0, 0, 140, '', 14);
+			label.setFormat(Paths.font('editors.ttf'), 14, 0xFFFFDADA, RIGHT, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
+			label.borderSize = 2;
+			label.visible = false;
+			add(label);
+			sectionLabels.push(label);
+		}
+	}
+	
+	function updateSectionLabels():Void
+	{
+		if(sectionLabels.length < 3 || gridBg == null || PlayState.SONG == null || PlayState.SONG.notes == null) return;
+		var grids:Array<ChartingGridSprite> = [prevGridBg, gridBg, nextGridBg];
+		var secs:Array<Int> = [curSec - 1, curSec, curSec + 1];
+		for(i in 0...3)
+		{
+			var label:FlxText = sectionLabels[i];
+			if(label == null) continue;
+			var g:ChartingGridSprite = grids[i];
+			var sec:Int = secs[i];
+			if(g == null || !g.visible || sec < 0 || sec >= PlayState.SONG.notes.length)
+			{
+				label.visible = false;
+				continue;
+			}
+			var txt:String = 'Section ' + sec;
+			if(label.text != txt) label.text = txt;
+			label.visible = true;
+			label.x = Math.round(gridBg.x - label.width - 10);
+			label.y = Math.round(g.y + 2);
+		}
+	}
+	
 	function updateScrollY()
 	{
 		var secStartTime:Null<Float> = cast cachedSectionTimes[curSec];
@@ -2302,6 +2627,7 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 	function markUnsaved():Void
 	{
 		unsavedChanges = true;
+		_minimapDirty = true;
 	}
 
 	/** Clear the unsaved changes flag (called after save / load / discard). */
@@ -2570,12 +2896,14 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 		var nextColumnCount:Int = (Note.ammo[nextSegs[0].k] * GRID_PLAYERS) + (SHOW_EVENT_COLUMN ? 1 : 0);
 
 		gridBg = new ChartingGridSprite(curColumnCount, gridColors[0], gridColors[1], NewChartingState.GRID_SIZE, SHOW_EVENT_COLUMN ? EVENT_COLUMN_WIDTH : 0);
+		gridBg.sectionLineEnabled = true;
 		// 网格重建 (切小节 / 切 K / 事件分段) 后必须留在当前排版的位置:
 		// 以前这里无脑 screenCenter, 旧版排版下随便点个下拉框就把网格弹回屏幕正中, 压到面板上。
 		gridBg.x = gridXForLayout();
 
 		prevGridBg = new ChartingGridSprite(prevColumnCount, gridColorsOther[0], gridColorsOther[1], NewChartingState.GRID_SIZE, SHOW_EVENT_COLUMN ? EVENT_COLUMN_WIDTH : 0);
 		nextGridBg = new ChartingGridSprite(nextColumnCount, gridColorsOther[0], gridColorsOther[1], NewChartingState.GRID_SIZE, SHOW_EVENT_COLUMN ? EVENT_COLUMN_WIDTH : 0);
+		prevGridBg.sectionLineEnabled = nextGridBg.sectionLineEnabled = true;
 		prevGridBg.x = nextGridBg.x = gridBg.x;
 
 		if(destroyed)
@@ -2823,6 +3151,7 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 			oldSprite = FlxDestroyUtil.destroy(oldSprite);
 		}
 		var sp:ChartingGridSprite = new ChartingGridSprite(columns, color1, color2, NewChartingState.GRID_SIZE, SHOW_EVENT_COLUMN ? EVENT_COLUMN_WIDTH : 0);
+		sp.sectionLineEnabled = true;
 		sp.x = anchorX;
 		if (idx >= 0) insert(idx, sp);
 		else add(sp);
@@ -2926,6 +3255,8 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 		GRID_COLUMNS_PER_PLAYER = Note.ammo[PlayState.mania];
 		// 多k: 格宽按谱面内最大键数 + 当前排版, 与播放位置无关 (否则经过 Change Mania 事件时网格会跳)
 		syncGridSize();
+		// 打开谱面前必须先把 scene/stage 与 isPixelStage 同步好（下面的网格/受体重建依赖它）
+		syncStageState();
 
 		// 多k: 打开不同键数的谱面时, 网格/轨道/头部图标必须按新键数重建,
 		// 否则只更新了静态列数, 网格精灵还是旧键数的样子 (打开 7K 谱仍显示 4K)。
@@ -4095,7 +4426,6 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 
 		// 缓存未建立 (空谱直接进入) 时回退到当前步长, 避免越界读空数组
 		final curStepCrochet:Float = (curSec >= 0 && curSec < cachedSectionCrochets.length) ? cachedSectionCrochets[curSec] / 4 : Conductor.stepCrochet;
-		final songPos:Float = Conductor.songPosition;
 
 		// 当前段落的时间范围
 		final minTime:Float = getMinNoteTime(curSec);
@@ -4126,7 +4456,8 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 
 			if(!foundFirstNote) { sectionFirstNoteID = num; foundFirstNote = true; }
 			curRenderedNotes.add(note);
-			note.alpha = (t >= songPos) ? 1 : 0.6;
+			// 连续视图：当前/相邻 section 的所有 Note 统一亮度，section 位置只靠分隔线表示
+			note.alpha = 1;
 			if(note.hasSustain) note.updateSustainToZoom(curStepCrochet, curZoom);
 		}
 
@@ -4143,7 +4474,7 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 					final t:Float = note.strumTime;
 					if(t >= prevMaxTime) break;
 					behindRenderedNotes.add(note);
-					note.alpha = 0.4;
+					note.alpha = 1;
 					if(note.hasSustain) note.updateSustainToZoom(curStepCrochet, curZoom);
 				}
 			}
@@ -4157,7 +4488,7 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 					final t:Float = note.strumTime;
 					if(t >= nextMaxTime) break;
 					behindRenderedNotes.add(note);
-					note.alpha = 0.4;
+					note.alpha = 1;
 					if(note.hasSustain) note.updateSustainToZoom(curStepCrochet, curZoom);
 				}
 			}
@@ -4175,19 +4506,20 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 				{
 					if(!foundFirstEvent) { sectionFirstEventID = num; foundFirstEvent = true; }
 					curRenderedNotes.add(event);
-					event.alpha = (t >= songPos) ? 1 : 0.6;
+					event.alpha = 1;
 					event.eventText.visible = true;
 				}
 				else if(!onlyCurrent && ((prevGridBg.visible && t >= prevMinTime && t < prevMaxTime)
 					|| (nextGridBg.visible && t >= nextMinTime && t < nextMaxTime)))
 				{
 					behindRenderedNotes.add(event);
-					event.alpha = 0.4;
-					event.eventText.visible = false;
+					event.alpha = 1;
+					event.eventText.visible = true;
 				}
 			}
 		}
 		_noteAlphaDirty = false;
+		_minimapDirty = true;
 	}
 
 	function getMinNoteTime(sec:Int)
@@ -5961,10 +6293,10 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 		{
 			PlayState.SONG.stage = stage;
 			StageData.loadDirectory(PlayState.SONG);
-			// Update pixel stage flag from the stage file, then reload note textures
-			var sf = StageData.getStageFile(stage);
-			if(sf != null) PlayState.isPixelStage = sf.isPixelStage;
+			// 切换场景后先同步像素标记，再重建受体与 Note：两种材质都必须立即切换
+			syncStageState();
 			MetaNote.clearStaticCache();
+			rebuildStrumNotes();
 			reloadNotes();
 			TraceManager.debug('trace.editor.stageSelected', 'selected {}', [stage]);
 		});

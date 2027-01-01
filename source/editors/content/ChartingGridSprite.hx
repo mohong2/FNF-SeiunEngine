@@ -21,6 +21,9 @@ class ChartingGridSprite extends FlxSprite
 	var vortexLine:FlxSprite;
 	public var vortexLineEnabled:Bool = false;
 	public var vortexLineSpace:Float = 0;
+	/** 小节起始处的横向分隔线（与 vortex 模式无关，连续视图也要保留 section 标记）。 */
+	public var sectionLineEnabled:Bool = false;
+	var sectionLine:FlxSprite;
 
 	public function new(columns:Int, ?color1:FlxColor = 0xFFE6E6E6, ?color2:FlxColor = 0xFFD8D8D8, ?gridSize:Int = 0, ?firstColWidth:Int = 0)
 	{
@@ -43,6 +46,13 @@ class ChartingGridSprite extends FlxSprite
 		vortexLine.color = 0xFF660000;
 		vortexLine.updateHitbox();
 
+		// 更醒目的 section 起始色带 (4px 亮红，叠在网格顶部；不再是单独一条细红线)
+		sectionLine = new FlxSprite().makeGraphic(1, 4, FlxColor.WHITE);
+		sectionLine.scrollFactor.x = 0;
+		sectionLine.color = 0xFFFF3B30;
+		sectionLine.antialiasing = false;
+		updateSectionLine();
+		
 		stripe = new FlxSprite().makeGraphic(1, 1, FlxColor.WHITE);
 		stripe.scrollFactor.x = 0;
 		stripe.color = FlxColor.BLACK;
@@ -74,8 +84,17 @@ class ChartingGridSprite extends FlxSprite
 		animation.play('even', true);
 		updateHitbox();
 		recalcHeight();
+		updateSectionLine();
 	}
 
+	/** 让 section 分隔线与当前网格同宽（网格按小节/键数重建后必须同步）。 */
+	function updateSectionLine():Void
+	{
+		if (sectionLine == null) return;
+		sectionLine.setGraphicSize(Std.int(Math.max(1, width)), 4);
+		sectionLine.updateHitbox();
+	}
+	
 	override function draw()
 	{
 		if(!visible || alpha == 0 || y - camera.scroll.y >= FlxG.height) return;
@@ -104,6 +123,13 @@ class ChartingGridSprite extends FlxSprite
 		animation.play('even', true);
 		y = initialY;
 
+		if (sectionLineEnabled && sectionLine != null)
+		{
+			sectionLine.x = this.x;
+			sectionLine.y = this.y - 2;
+			sectionLine.draw();
+		}
+		
 		_drawStripes();
 
 		if(vortexLineEnabled)

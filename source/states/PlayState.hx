@@ -6715,6 +6715,16 @@ class PlayState extends MusicBeatState
 		persistentUpdate = false;
 		paused = true;
 		cancelMusicFadeTween();
+		// 进入编辑器前补全 SONG.stage（原版 week6 等谱面不带 stage 字段）并按舞台文件同步像素标记，
+		// 否则编辑器场景栏为空，Note/受体也会按普通材质创建。
+		if (SONG != null)
+		{
+			if (SONG.stage == null || SONG.stage.length < 1)
+				SONG.stage = StageData.defaultStageForSong(SONG.song);
+			var editorStageFile = StageData.getStageFile(SONG.stage);
+			if (editorStageFile != null) isPixelStage = editorStageFile.isPixelStage;
+			StageData.loadDirectory(SONG);
+		}
 		// 0.6.3 的 events.json 只在运行时单独读取; 从游戏内进入编辑器前先把它并入 SONG.events。
 		autoLoadEventsForEditor();
         if(ClientPrefs.data.newchartingstate)
