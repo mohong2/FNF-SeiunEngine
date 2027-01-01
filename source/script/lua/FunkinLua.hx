@@ -93,6 +93,53 @@ class FunkinLua {
 	public static var Function_StopHScript:Dynamic = "##PSYCHLUA_FUNCTIONSTOPHSCRIPT";
     public static var Function_StopAll:Dynamic = "##PSYCHLUA_FUNCTIONSTOPALL";
 	static final instanceStr:Dynamic = "##PSYCHLUA_STRINGTOOBJ";
+
+	/**
+	 * 属性路径分段缓存。
+	 *
+	 * 模组脚本每帧都会用同一批字符串调用 getProperty/setProperty（例如 Maxwell 的
+	 * zCameraFix.lua 每帧 3 台相机 × 约 30 次）。以前每次调用都 variable.split('.')，
+	 * 每个分段再 split('[')，一帧就是几百个短命数组和字符串 —— hxcpp GC 的压力
+	 * 直接表现为内存起伏和帧数抖动。分段结果只取决于路径字符串，缓存后同样的
+	 * 路径只切一次；返回值是共享只读的，调用方绝对不要修改它。
+	 */
+	static var pathSplitCache:Map<String, Array<String>> = new Map();
+	static var pathSplitCacheCount:Int = 0;
+	static final PATH_SPLIT_CACHE_LIMIT:Int = 2048;
+
+	/** 与 variable.split('.') 等价；相同路径复用同一数组（只读）。 */
+	public static function splitPropertyPath(variable:String):Array<String>
+	{
+		if (variable == null) return null;
+		var cached:Array<String> = pathSplitCache.get(variable);
+		if (cached != null) return cached;
+		var split:Array<String> = variable.split('.');
+		if (pathSplitCacheCount >= PATH_SPLIT_CACHE_LIMIT)
+		{
+			pathSplitCache.clear();
+			pathSplitCacheCount = 0;
+		}
+		pathSplitCache.set(variable, split);
+		pathSplitCacheCount++;
+		return split;
+	}
+
+	/**
+	 * 脚本类名解析缓存。classVar 先经 classPathMap 别名展开，再由调用方传入这里。
+	 * Haxe 的类一旦注册就不会卸载，所以按类名缓存结果不会过期。
+	 */
+	static var classResolveCache:Map<String, Dynamic> = new Map();
+
+	static function resolveScriptClass(classVar:String):Dynamic
+	{
+		if (classVar == null) return null;
+		var cached:Dynamic = classResolveCache.get(classVar);
+		if (cached != null) return cached;
+		var resolved:Dynamic = Type.resolveClass(classVar);
+		if (resolved != null) classResolveCache.set(classVar, resolved);
+		return resolved;
+	}
+
 	//public var errorHandler:String->Void;
 	#if LUA_ALLOWED
 	public var lua:State = null;
@@ -561,7 +608,7 @@ class FunkinLua {
 			return PlayState.instance.wiggleMap.remove(tag);
 		});
 		Lua_helper.add_callback(lua, "removeSpriteShader", function(obj:String) {
-			var killMe:Array<String> = obj.split('.');
+			var killMe:Array<String> = splitPropertyPath(obj);
 			var leObj:FlxSprite = getObjectDirectly(killMe[0]);
 			if(killMe.length > 1) {
 				leObj = getVarInArray(getPropertyLoopThingWhatever(killMe), killMe[killMe.length-1]);
@@ -1444,7 +1491,7 @@ class FunkinLua {
 			
 
 		Lua_helper.add_callback(lua, "loadGraphic", function(variable:String, image:String, ?gridX:Int = 0, ?gridY:Int = 0) {
-			var killMe:Array<String> = variable.split('.');
+			var killMe:Array<String> = splitPropertyPath(variable);
 			var spr:FlxSprite = getObjectDirectly(killMe[0]);
 			var animated = gridX != 0 || gridY != 0;
 
@@ -1459,7 +1506,7 @@ class FunkinLua {
 		});
 		Lua_helper.add_callback(lua, "loadFrames", function(variable:String, image:String, ?spriteType:String = null) {
 			if(spriteType == null || spriteType.length == 0) spriteType = CompatEngine.defaultSpriteType();
-			var killMe:Array<String> = variable.split('.');
+			var killMe:Array<String> = splitPropertyPath(variable);
 			var spr:FlxSprite = getObjectDirectly(killMe[0]);
 			if(killMe.length > 1) {
 				spr = getVarInArray(getPropertyLoopThingWhatever(killMe), killMe[killMe.length-1]);
@@ -1474,7 +1521,7 @@ class FunkinLua {
 		// 1.0.4: loadMultipleFrames — 多图集拼接
 		// 1.0.4-only: loadMultipleFrames — merge multiple sparrow atlases into one
 		Lua_helper.add_callback(lua, "loadMultipleFrames", function(variable:String, images:Array<String>) {
-			var killMe:Array<String> = variable.split('.');
+			var killMe:Array<String> = splitPropertyPath(variable);
 			var spr:FlxSprite = getObjectDirectly(killMe[0]);
 			if(killMe.length > 1) {
 				spr = getVarInArray(getPropertyLoopThingWhatever(killMe), killMe[killMe.length-1]);
@@ -1563,15 +1610,17 @@ class FunkinLua {
 
 		Lua_helper.add_callback(lua, "getProperty", function(variable:String, ?allowMaps:Bool = false) {
 			if (CompatEngine.compatMode()) {
-				if (replaceMap.exists(variable)) {
-					variable = replaceMap.get(variable);
-				}
+				var replaced:String = replaceMap.get(variable);
+				if (replaced != null) variable = replaced;
 			}
-			var split:Array<String> = variable.split('.');
 
+			var split:Array<String> = null;
 			var result:Dynamic = null;
-			if(split.length > 1)
+			if(variable.indexOf('.') > -1)
+			{
+				split = splitPropertyPath(variable);
 				result = getVarInArray(getPropertyLoop(split, true, true, allowMaps), split[split.length-1], allowMaps);
+			}
 			else
 				result = getVarInArray(getTargetInstance(), variable, allowMaps);
 
@@ -1584,9 +1633,9 @@ class FunkinLua {
 			// dad/boyfriend/notes/strums 等对象。此时返回安全默认值而不是 nil，
 			// 避免脚本顶层 string.format / 算术直接报错，保证脚本能正常加载。
 			// 1.0.4 模式保持原有 nil 语义，避免影响已正常的 104 脚本。
-			if(result == null && !CompatEngine.is104() && split.length > 0)
+			if(result == null && !CompatEngine.is104())
 			{
-				var lastProp:String = split[split.length - 1];
+				var lastProp:String = split != null ? split[split.length - 1] : variable;
 				if(lastProp == 'name' || lastProp == 'curCharacter' || lastProp == 'text' || lastProp.indexOf('Name') != -1)
 					result = '';
 				else
@@ -1598,10 +1647,11 @@ class FunkinLua {
 			// 1.0.4: allowInstances —— 允许把 instanceArg() 生成的字符串还原成对象。
 			if (allowInstances) value = parseInstanceValue(value);
 			if (CompatEngine.compatMode()) {
-				if (extraMap.exists(variable)) {
-					for (item in extraMap.get(variable)) {
+				var extras = extraMap.get(variable);
+				if (extras != null) {
+					for (item in extras) {
 						var extraVal = (item.val != null) ? item.val : value;
-						var splitExtra = item.target.split('.');
+						var splitExtra:Array<String> = splitPropertyPath(item.target);
 						if (splitExtra.length > 1) {
 							setVarInArray(getPropertyLoop(splitExtra, true, true, allowMaps), splitExtra[splitExtra.length-1], extraVal, allowMaps);
 						} else {
@@ -1610,13 +1660,12 @@ class FunkinLua {
 					}
 				}
 
-				if (replaceMap.exists(variable)) {
-					variable = replaceMap.get(variable);
-				}
+				var replaced:String = replaceMap.get(variable);
+				if (replaced != null) variable = replaced;
 			}
 
-			var split:Array<String> = variable.split('.');
-			if (split.length > 1) {
+			if (variable.indexOf('.') > -1) {
+				var split:Array<String> = splitPropertyPath(variable);
 				setVarInArray(getPropertyLoop(split, true, true, allowMaps), split[split.length-1], value, allowMaps);
 				return true;
 			}
@@ -1641,7 +1690,7 @@ class FunkinLua {
 			});
 		}*/
 		Lua_helper.add_callback(lua, "getPropertyFromGroup", function(obj:String, index:Int, variable:Dynamic, ?allowMaps:Bool = false):Dynamic {
-			var shitMyPants:Array<String> = obj.split('.');
+			var shitMyPants:Array<String> = splitPropertyPath(obj);
 			var realObject:Dynamic = Reflect.getProperty(getInstance(), obj);
 			if(shitMyPants.length>1)
 				realObject = getPropertyLoopThingWhatever(shitMyPants, true, false);
@@ -1737,7 +1786,7 @@ class FunkinLua {
 		Lua_helper.add_callback(lua, "setPropertyFromGroup", function(obj:String, index:Int, variable:Dynamic, value:Dynamic, ?allowMaps:Bool = false, ?allowInstances:Bool = false) {
 			if (allowInstances) value = parseInstanceValue(value);
 			if(obj == null || variable == null) return;
-			var shitMyPants:Array<String> = obj.split('.');
+			var shitMyPants:Array<String> = splitPropertyPath(obj);
 			var realObject:Dynamic = Reflect.getProperty(getInstance(), obj);
 			if(shitMyPants.length>1)
 				realObject = getPropertyLoopThingWhatever(shitMyPants, true, false);
@@ -1951,18 +2000,20 @@ class FunkinLua {
 
 
 		Lua_helper.add_callback(lua, "getPropertyFromClass", function(classVar:String, variable:String, ?allowMaps:Bool = false) {
-			if (classPathMap.exists(classVar)) {
-				classVar = classPathMap[classVar];
+			if (classVar != null) {
+				var aliased:String = classPathMap.get(classVar);
+				if (aliased != null) classVar = aliased;
 			}
-			var myClass:Dynamic = Type.resolveClass(classVar);
+			// 类解析结果缓存：模组常把 getPropertyFromClass('flixel.FlxG', ...) 放在逐帧路径里。
+			var myClass:Dynamic = resolveScriptClass(classVar);
 			if(myClass == null)
 			{
 				luaTrace('getPropertyFromClass: Class $classVar not found', false, false, FlxColor.RED);
 				return null;
 			}
 
-			var split:Array<String> = variable.split('.');
-			if(split.length > 1) {
+			if(variable.indexOf('.') > -1) {
+				var split:Array<String> = splitPropertyPath(variable);
 				var obj:Dynamic = getVarInArray(myClass, split[0], allowMaps);
 				for (i in 1...split.length-1)
 					obj = getVarInArray(obj, split[i], allowMaps);
@@ -1973,18 +2024,19 @@ class FunkinLua {
 		});
 		Lua_helper.add_callback(lua, "setPropertyFromClass", function(classVar:String, variable:String, value:Dynamic, ?allowMaps:Bool = false, ?allowInstances:Bool = false) {
 			if (allowInstances) value = parseInstanceValue(value);
-			if (classPathMap.exists(classVar)) {
-				classVar = classPathMap[classVar];
+			if (classVar != null) {
+				var aliased:String = classPathMap.get(classVar);
+				if (aliased != null) classVar = aliased;
 			}
-			var myClass:Dynamic = Type.resolveClass(classVar);
+			var myClass:Dynamic = resolveScriptClass(classVar);
 			if(myClass == null)
 			{
 				luaTrace('setPropertyFromClass: Class $classVar not found', false, false, FlxColor.RED);
 				return null;
 			}
 
-			var split:Array<String> = variable.split('.');
-			if(split.length > 1) {
+			if(variable.indexOf('.') > -1) {
+				var split:Array<String> = splitPropertyPath(variable);
 				var obj:Dynamic = getVarInArray(myClass, split[0], allowMaps);
 				for (i in 1...split.length-1)
 					obj = getVarInArray(obj, split[i], allowMaps);
@@ -1998,7 +2050,7 @@ class FunkinLua {
 
 		//shitass stuff for epic coders like me B)  *image of obama giving himself a medal*
 		Lua_helper.add_callback(lua, "getObjectOrder", function(obj:String, ?group:String = null) {
-			var killMe:Array<String> = obj.split('.');
+			var killMe:Array<String> = splitPropertyPath(obj);
 			var leObj:FlxBasic = getObjectDirectly(killMe[0]);
 			if(killMe.length > 1) {
 				leObj = getVarInArray(getPropertyLoopThingWhatever(killMe), killMe[killMe.length-1]);
@@ -2020,7 +2072,7 @@ class FunkinLua {
 			return -1;
 		});
 		Lua_helper.add_callback(lua, "setObjectOrder", function(obj:String, position:Int, ?group:String = null) {
-			var killMe:Array<String> = obj.split('.');
+			var killMe:Array<String> = splitPropertyPath(obj);
 			var leObj:FlxBasic = getObjectDirectly(killMe[0]);
 			if(killMe.length > 1) {
 				leObj = getVarInArray(getPropertyLoopThingWhatever(killMe), killMe[killMe.length-1]);
@@ -2899,7 +2951,7 @@ class FunkinLua {
 		});
 
 		Lua_helper.add_callback(lua, "getMidpointX", function(variable:String) {
-			var killMe:Array<String> = variable.split('.');
+			var killMe:Array<String> = splitPropertyPath(variable);
 			var obj:FlxSprite = getObjectDirectly(killMe[0]);
 			if(killMe.length > 1) {
 				obj = getVarInArray(getPropertyLoopThingWhatever(killMe), killMe[killMe.length-1]);
@@ -2909,7 +2961,7 @@ class FunkinLua {
 			return 0;
 		});
 		Lua_helper.add_callback(lua, "getMidpointY", function(variable:String) {
-			var killMe:Array<String> = variable.split('.');
+			var killMe:Array<String> = splitPropertyPath(variable);
 			var obj:FlxSprite = getObjectDirectly(killMe[0]);
 			if(killMe.length > 1) {
 				obj = getVarInArray(getPropertyLoopThingWhatever(killMe), killMe[killMe.length-1]);
@@ -2919,7 +2971,7 @@ class FunkinLua {
 			return 0;
 		});
 		Lua_helper.add_callback(lua, "getGraphicMidpointX", function(variable:String) {
-			var killMe:Array<String> = variable.split('.');
+			var killMe:Array<String> = splitPropertyPath(variable);
 			var obj:FlxSprite = getObjectDirectly(killMe[0]);
 			if(killMe.length > 1) {
 				obj = getVarInArray(getPropertyLoopThingWhatever(killMe), killMe[killMe.length-1]);
@@ -2929,7 +2981,7 @@ class FunkinLua {
 			return 0;
 		});
 		Lua_helper.add_callback(lua, "getGraphicMidpointY", function(variable:String) {
-			var killMe:Array<String> = variable.split('.');
+			var killMe:Array<String> = splitPropertyPath(variable);
 			var obj:FlxSprite = getObjectDirectly(killMe[0]);
 			if(killMe.length > 1) {
 				obj = getVarInArray(getPropertyLoopThingWhatever(killMe), killMe[killMe.length-1]);
@@ -2939,7 +2991,7 @@ class FunkinLua {
 			return 0;
 		});
 		Lua_helper.add_callback(lua, "getScreenPositionX", function(variable:String, ?camera:String = null) {
-			var killMe:Array<String> = variable.split('.');
+			var killMe:Array<String> = splitPropertyPath(variable);
 			var obj:FlxSprite = getObjectDirectly(killMe[0]);
 			if(killMe.length > 1) {
 				obj = getVarInArray(getPropertyLoopThingWhatever(killMe), killMe[killMe.length-1]);
@@ -2949,7 +3001,7 @@ class FunkinLua {
 			return 0;
 		});
 		Lua_helper.add_callback(lua, "getScreenPositionY", function(variable:String, ?camera:String = null) {
-			var killMe:Array<String> = variable.split('.');
+			var killMe:Array<String> = splitPropertyPath(variable);
 			var obj:FlxSprite = getObjectDirectly(killMe[0]);
 			if(killMe.length > 1) {
 				obj = getVarInArray(getPropertyLoopThingWhatever(killMe), killMe[killMe.length-1]);
@@ -3221,7 +3273,7 @@ class FunkinLua {
 				return;
 			}
 
-			var killMe:Array<String> = obj.split('.');
+			var killMe:Array<String> = splitPropertyPath(obj);
 			var poop:FlxSprite = getObjectDirectly(killMe[0]);
 			if(killMe.length > 1) {
 				poop = getVarInArray(getPropertyLoopThingWhatever(killMe), killMe[killMe.length-1]);
@@ -3242,7 +3294,7 @@ class FunkinLua {
 				return;
 			}
 
-			var killMe:Array<String> = obj.split('.');
+			var killMe:Array<String> = splitPropertyPath(obj);
 			var poop:FlxSprite = getObjectDirectly(killMe[0]);
 			if(killMe.length > 1) {
 				poop = getVarInArray(getPropertyLoopThingWhatever(killMe), killMe[killMe.length-1]);
@@ -3393,7 +3445,7 @@ class FunkinLua {
 				return true;
 			}
 
-			var killMe:Array<String> = obj.split('.');
+			var killMe:Array<String> = splitPropertyPath(obj);
 			var object:FlxSprite = getObjectDirectly(killMe[0]);
 			if(killMe.length > 1) {
 				object = getVarInArray(getPropertyLoopThingWhatever(killMe), killMe[killMe.length-1]);
@@ -3413,7 +3465,7 @@ class FunkinLua {
 				return true;
 			}
 
-			var killMe:Array<String> = obj.split('.');
+			var killMe:Array<String> = splitPropertyPath(obj);
 			var spr:FlxSprite = getObjectDirectly(killMe[0]);
 			if(killMe.length > 1) {
 				spr = getVarInArray(getPropertyLoopThingWhatever(killMe), killMe[killMe.length-1]);
@@ -3430,7 +3482,7 @@ class FunkinLua {
 			var spr:FlxSprite = PlayState.instance.getLuaObject(obj);
 
 			if(spr==null){
-				var killMe:Array<String> = obj.split('.');
+				var killMe:Array<String> = splitPropertyPath(obj);
 				spr = getObjectDirectly(killMe[0]);
 				if(killMe.length > 1) {
 					spr = getVarInArray(getPropertyLoopThingWhatever(killMe), killMe[killMe.length-1]);
@@ -3474,7 +3526,7 @@ class FunkinLua {
 			return false;
 		});
 		Lua_helper.add_callback(lua, "getPixelColor", function(obj:String, x:Int, y:Int) {
-			var killMe:Array<String> = obj.split('.');
+			var killMe:Array<String> = splitPropertyPath(obj);
 			var spr:FlxSprite = getObjectDirectly(killMe[0]);
 			if(killMe.length > 1) {
 				spr = getVarInArray(getPropertyLoopThingWhatever(killMe), killMe[killMe.length-1]);
@@ -4234,7 +4286,7 @@ class FunkinLua {
 		Lua_helper.add_callback(lua, "getPropertyLuaSprite", function(tag:String, variable:String) {
 			luaTrace("getPropertyLuaSprite is deprecated! Use getProperty instead", false, true);
 			if(PlayState.instance.modchartSprites.exists(tag)) {
-				var killMe:Array<String> = variable.split('.');
+				var killMe:Array<String> = splitPropertyPath(variable);
 				if(killMe.length > 1) {
 					var coverMeInPiss:Dynamic = Reflect.getProperty(PlayState.instance.modchartSprites.get(tag), killMe[0]);
 					for (i in 1...killMe.length-1) {
@@ -4249,7 +4301,7 @@ class FunkinLua {
 		Lua_helper.add_callback(lua, "setPropertyLuaSprite", function(tag:String, variable:String, value:Dynamic) {
 			luaTrace("setPropertyLuaSprite is deprecated! Use setProperty instead", false, true);
 			if(PlayState.instance.modchartSprites.exists(tag)) {
-				var killMe:Array<String> = variable.split('.');
+				var killMe:Array<String> = splitPropertyPath(variable);
 				if(killMe.length > 1) {
 					var coverMeInPiss:Dynamic = Reflect.getProperty(PlayState.instance.modchartSprites.get(tag), killMe[0]);
 					for (i in 1...killMe.length-1) {
@@ -4701,9 +4753,10 @@ class FunkinLua {
 	public static function new_setVarInArray(instance:Dynamic, variable:String, value:Dynamic, allowMaps:Bool = false):Any
 	{
 		var stateVars = getStateVars();
-		var splitProps:Array<String> = variable.split('[');
-		if(splitProps.length > 1)
+		// 绝大多数路径没有数组下标：先用 indexOf 判断，避免每次调用都为 split('[') 分配数组。
+		if(variable.indexOf('[') > -1)
 		{
+			var splitProps:Array<String> = variable.split('[');
 			var target:Dynamic = null;
 			if(stateVars != null && stateVars.exists(splitProps[0]))
 			{
@@ -4835,9 +4888,10 @@ public static function getModSetting(saveTag:String, ?modName:String = null):Dyn
 public static function setVarInArray(instance:Dynamic, variable:String, value:Dynamic, allowMaps:Bool = false):Any
 	{
 		var stateVars = getStateVars();
-		var splitProps:Array<String> = variable.split('[');
-		if(splitProps.length > 1)
+		// 绝大多数路径没有数组下标：先用 indexOf 判断，避免每次调用都为 split('[') 分配数组。
+		if(variable.indexOf('[') > -1)
 		{
+			var splitProps:Array<String> = variable.split('[');
 			var target:Dynamic = null;
 			if(stateVars != null && stateVars.exists(splitProps[0]))
 			{
@@ -4871,6 +4925,19 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 			stateVars.set(variable, value);
 			return value;
 		}
+
+		// 模组常把窗口标题写进逐帧脚本（Maxwell 的 titlestuff.lua 每帧都会
+		// setPropertyFromClass('lime.app.Application', 'current.window.title', ...)）。
+		// 标题与当前值相同就跳过，避免每帧一次原生 SetWindowTitle 调用与系统窗口重绘。
+		// 只处理 title 这个纯字符串属性，且只在新值与当前值完全一致时跳过，语义不变。
+		#if sys
+		if (instance != null && variable == 'title' && Std.isOfType(instance, lime.ui.Window))
+		{
+			var window:lime.ui.Window = cast instance;
+			if (Std.isOfType(value, String) && window.title == (cast value : String))
+				return value;
+		}
+		#end
 
 		// Symmetric with getProperty's compatibility fallback: a script may prime counters this
 		// engine simply does not have (Amphotercity-Reformed's InitState.lua sets opCombo / npsMod /
@@ -4918,9 +4985,10 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 	public static function getVarInArray(instance:Dynamic, variable:String, allowMaps:Bool = false):Any
 	{
 		var stateVars = getStateVars();
-		var splitProps:Array<String> = variable.split('[');
-		if(splitProps.length > 1)
+		// 绝大多数路径没有数组下标：先用 indexOf 判断，避免每次调用都为 split('[') 分配数组。
+		if(variable.indexOf('[') > -1)
 		{
+			var splitProps:Array<String> = variable.split('[');
 			var target:Dynamic = null;
 			if(stateVars != null && stateVars.exists(splitProps[0]))
 			{
@@ -5072,8 +5140,12 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 			if (mSub.modchartTexts.exists(name))
 				return mSub.modchartTexts.get(name);
 		}
-		if (PlayState.instance != null && Reflect.getProperty(PlayState.instance, name) != null)
-			return Reflect.getProperty(PlayState.instance, name);
+		if (PlayState.instance != null)
+		{
+			// 存下结果，避免同一个字段反射读两次（原代码判空和返回各读一次）。
+			var direct:FlxText = Reflect.getProperty(PlayState.instance, name);
+			if (direct != null) return direct;
+		}
 		return Reflect.getProperty(FlxG.state, name);
 	}
 	public static function getTargetInstance()
@@ -5260,7 +5332,7 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 	#if (!flash && sys)
 	public function getShader(obj:String):FlxRuntimeShader
 	{
-		var killMe:Array<String> = obj.split('.');
+		var killMe:Array<String> = splitPropertyPath(obj);
 		var leObj:FlxSprite = getObjectDirectly(killMe[0]);
 		if(killMe.length > 1) {
 			leObj = getVarInArray(getPropertyLoopThingWhatever(killMe), killMe[killMe.length-1]);
@@ -5311,8 +5383,8 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 
 	function getGroupStuff(leArray:Dynamic, variable:String):Dynamic {
 		var value:Dynamic;
-		var killMe:Array<String> = variable.split('.');
-		if(killMe.length > 1) {
+		if(variable.indexOf('.') > -1) {
+			var killMe:Array<String> = splitPropertyPath(variable);
 			var coverMeInPiss:Dynamic = Reflect.getProperty(leArray, killMe[0]);
 			for (i in 1...killMe.length-1) {
 				coverMeInPiss = Reflect.getProperty(coverMeInPiss, killMe[i]);
@@ -5363,8 +5435,8 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 	}
 
 	function setGroupStuff(leArray:Dynamic, variable:String, value:Dynamic) {
-		var killMe:Array<String> = variable.split('.');
-		if(killMe.length > 1) {
+		if(variable.indexOf('.') > -1) {
+			var killMe:Array<String> = splitPropertyPath(variable);
 			var coverMeInPiss:Dynamic = Reflect.getProperty(leArray, killMe[0]);
 			for (i in 1...killMe.length-1) {
 				coverMeInPiss = Reflect.getProperty(coverMeInPiss, killMe[i]);
@@ -6041,9 +6113,18 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 		var vars = getStateVars();
 		if (vars != null && vars.exists(objectName)) coverMeInPiss = vars.get(objectName);
 		if (coverMeInPiss == null && PlayState.instance != null)
-			coverMeInPiss = PlayState.instance.getLuaObject(objectName, checkForTextsToo);
+		{
+			// 等价于 PlayState.instance.getLuaObject(objectName, checkForTextsToo)，但 variables
+			// 表在上面已经查过了（PlayState.instance != null 时 getStateVars() 就是它），
+			// 这里只补查 modchartSprites / modchartTexts，省掉每个属性路径一次重复的 Map.exists。
+			var playState = PlayState.instance;
+			if (playState.modchartSprites.exists(objectName))
+				coverMeInPiss = playState.modchartSprites.get(objectName);
+			else if (checkForTextsToo && playState.modchartTexts.exists(objectName))
+				coverMeInPiss = playState.modchartTexts.get(objectName);
+		}
 		if(coverMeInPiss==null)
-			coverMeInPiss = getVarInArray(getInstance(), objectName);
+			coverMeInPiss = getVarInArrayOutsideStateVars(getInstance(), objectName);
 
 		// 诊断: 脚本读 sound_<tag> 却什么都没找到时记一条(去重, 最多 30 条),
 		// 用来定位"带 tag 的音效到底进没进变量表 / 在哪个 state 里"。
@@ -6055,6 +6136,23 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 		}
 
 		return coverMeInPiss;
+	}
+
+	/**
+	 * getVarInArray(instance, variable, false) 的快路径：调用方已经确认 variable 不在当前
+	 * state 的变量表里（或那里的值是 null），所以省掉又一次 getStateVars()/Map.exists。
+	 * 数组下标语法和 ChartNotes 列式存储仍然走原来的完整分支。
+	 */
+	static function getVarInArrayOutsideStateVars(instance:Dynamic, variable:String):Dynamic
+	{
+		if (variable.indexOf('[') > -1)
+			return getVarInArray(instance, variable, false);
+		if (instance != null && Std.isOfType(instance, ChartNotes.ChartNotesData))
+		{
+			var rowIdx:Null<Int> = Std.parseInt(variable);
+			if (rowIdx != null) return (cast instance : ChartNotes.ChartNotesData).get(rowIdx);
+		}
+		return Int64Util.toScript(Reflect.getProperty(instance, variable));
 	}
 
 	/**
@@ -6091,7 +6189,7 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 	public static function resolveSpriteByTag(obj:String):FlxSprite
 	{
 		if(obj == null || obj.length == 0) return null;
-		var killMe:Array<String> = obj.split('.');
+		var killMe:Array<String> = splitPropertyPath(obj);
 		var leObj:Dynamic = getObjectDirectly(killMe[0]);
 		if(killMe.length > 1)
 			leObj = getVarInArray(getPropertyLoopThingWhatever(killMe), killMe[killMe.length-1]);
@@ -6256,4 +6354,3 @@ class CustomSubstate extends MusicBeatSubstate
 		super.destroy();
 	}
 }
-

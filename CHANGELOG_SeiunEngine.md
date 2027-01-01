@@ -1,6 +1,6 @@
 # SeiunEngine Changelog
 
-> A comprehensive record of every improvement, fix, and breakthrough from June 19 to December 27, 2026.
+> A comprehensive record of every improvement, fix, and breakthrough from June 19, 2026 to January 1, 2027.
 
 ---
 
@@ -998,10 +998,61 @@ Both implementations pass every assertion (ring never runs dry, time monotonic a
 - **Verified on Windows (RTX 4060, 0.2.2hotfix build 412)**: render thread off (OpenGL baseline), on + OpenGL (title → main menu → Freeplay, 5619–9708 frames replayed, clean stop), on + Vulkan (title screen through the submit thread, 300-frame commit, mailbox present), Vulkan off + thread off, `--no-render-thread`, marker recovery dialog, stale-file vs saved-pref sync, minimize/restore on OpenGL. Known pre-existing issue (reproduced with the thread off too, not introduced here): Vulkan minimize → restore currently ends in a Vulkan fallback dialog (`lime_vulkan_batch_begin/batch_end` swapchain error).
 ---
 
+### January 1, 2027 — Mod script hot paths: stop paying per frame for what changes once
+
+#### What the baseline showed (Maxwell mod, measured)
+
+The user report was that Maxwell (`mods/Maxwell`, `data/maxwell/zCameraFix.lua`) keeps writing to three cameras every frame, process memory rises and falls, and the frame rate follows. A baseline harness (`temp/script-perf/BASELINE.md`, `bench.lua`, six runs on the pre-change exe, same machine and save) measured the script side to a per-call level before touching anything:
+
+- `zCameraFix.lua` issues **75 Lua→engine callbacks per frame** (3 cameras × 25 properties), not ~30: `getProperty` on `zoom`/`angle`/`x`/`y`/`width`/`height`/`scaleX`/`scaleY`/`canvas.x`/`canvas.__transform.*`/`flashSprite.*`/`_flashOffset.*`, plus `setProperty` on the canvas matrix and flash fields. Its per-frame replica cost **127 µs/frame** (1.7 µs/call).
+- `titlestuff.lua` sets `setPropertyFromClass('lime.app.Application', 'current.window.title', ...)` every frame; a same-string write cost **300 µs per call** (275–315 µs), because it reaches the native `SetWindowTitle`. That single line was ~69 % of all script API cost per frame.
+- Total direct script API cost in Maxwell: **≈438 µs/frame** (zCameraFix 127 + titlestuff 303 + goofy 4.6 + timeBar 1.2 + healthCounter 2.2), 15.3 % of the 2.878 ms frame that the save's 360 FPS cap produced (≈347 FPS actual), 2.6 % of a 60 FPS frame.
+- Lua heap (`collectgarbage('count')`) swung only 0.23–0.31 MB while process PrivateMemory swung 75–108 MB — the memory rise/fall is not the Lua state or the script's short-lived allocations; it survives this change (see below).
+
+#### Lua script layer
+
+- **`source/script/lua/FunkinLua.hx`**
+  - `splitPropertyPath()`: property paths are split once and cached (read-only, 2048-entry bound). `getProperty`/`setProperty`/`*FromGroup`/`*FromClass`/object helpers and the group get/set helpers all use it; a path with no `.` skips the split entirely, and `getVarInArray`/`setVarInArray`/`new_setVarInArray` only allocate a `split('[')` array when the name actually contains `[`. Before, every property call allocated one array for the dots plus one per segment for the brackets.
+  - `resolveScriptClass()`: `Type.resolveClass` is cached after `classPathMap` alias expansion (classes never unload), so per-frame `getPropertyFromClass('flixel.FlxG', ...)` no longer resolves the class name on every call.
+  - `getObjectDirectly()` no longer re-checks the state variables map through `getLuaObject()` (it was just checked); `getVarInArrayOutsideStateVars()` is the matching fast path after the root lookup, keeping the `[index]` and ChartNotes branches intact.
+  - `getTextObject()` reads `PlayState`'s field once instead of twice (null test and return each called `Reflect.getProperty`).
+  - `setVarInArray()`: writing `lime.ui.Window.title` is skipped when the new string equals the current title — the script-visible result is the same string, and no native window call is made. Any different value still goes through the original `Reflect.setProperty`.
+  - All 0.6.3 / 0.7.3 / 1.0.4 branches, fallbacks, error paths and the state-variable shadowing rules are untouched; three parallel edits only removed duplicated lookups/allocations.
+- **`source/llua/Lua.hx`** (new shadow module; a verbatim copy of the haxelib `llua/Lua.hx` with changes only inside `Lua_helper`):
+  - the per-call Lua `stateId()` lookup (four C API calls: `lua_getfield`/`isnumber`/`tointeger`/`pop`, plus `byState.get`) is replaced by a four-slot cache keyed by the raw `lua_State*` (compared as `cpp::Reference<lua_State>.ptr`, avoiding the `PointerData` boxing of Haxe `==`). `forget_state()` clears the whole cache, so a closed state's address cannot be reused by a new state; coroutine threads are cached separately by their own pointer after a slow-path lookup.
+  - `callback_handler()` no longer builds an `Array<Dynamic>` or calls `Reflect.callMethod` for the common case: it calls the closure's generated `__run` through `Dynamic::operator()` with the closure's declared argument count (`__ArgCount()`, 0–5 args), padding missing optional arguments with null and still converting (then discarding) surplus Lua arguments so conversion side effects (`luaL_ref`, trace) are preserved. More than five arguments or a non-closure keeps the old pooled-array + `Reflect.callMethod` path.
+  - nil/bool/number/string argument conversion is inlined (table/function still falls back to `Convert.fromLua`), return values are pushed by `Dynamic::__GetType()` instead of `Type.typeof`, and `StringMap.get` is replaced by the same `__string_hash_get` the std method calls. `String` callback values keep the original `Reflect.callMethod` path and its exact `Invalid object` error.
+
+#### Engine-side script writes and Flixel
+
+- flixel fork (`.haxelib/flixel/git`, five local commits on top of `d62aa9d0`):
+  - `102775fd` — in `FLX_DRAW_QUADS` mode (openfl ≥ 8, what this build uses) drop the per-quad `hasRGBMultipliers()`/`hasRGBAOffsets()` classification that `FlxDrawQuadsItem` never reads; inline `FlxDrawBaseItem.blendToInt()`.
+  - `6474d0b8` — stop calling `reset()` a second time when popping a pooled draw item in `startQuadBatch()`/`getNewDrawTrianglesItem()`; `clearDrawStack()` already reset it before storing.
+  - `c230d61e` — `FlxCamera.updateScroll()` returns immediately when all four scroll bounds are null (PlayState's three cameras), and the bounded branch uses plain `Float` comparisons instead of boxed `Null<Float>` + `FlxMath.bound`.
+  - `e331fbf0` — `updateScrollRect()` no longer reads OpenFL's `scrollRect` getter (which `clone()`s a Rectangle on every camera zoom/scale update); FlxCamera keeps `_scrollRectBounds` and edits that instead, values written unchanged.
+  - `cabe70c4` — `FlxSprite.getScreenBounds()` computes the scaled origin in two floats and returns directly when `angle == 0` instead of borrowing/returning a pooled `FlxPoint` and calling `getRotatedBounds()` (which is a no-op for unrotated sprites).
+- These are all equivalence-preserving per `temp/script-perf/flixel-notes.md`; nothing was pushed to the fork.
+
+#### Measured after (same harness, three runs per group)
+
+Default group (save: 360 FPS target, vsync off, render thread on): mean frame 2.878 → 2.795 ms, **347.4 → 357.8 FPS** (now at the 360 cap), p99 6 → 4 ms, worst frame 24 → 14 ms, >16.7 ms frames 3 → 0 (median), **all-thread CPU per frame 3.116 → 2.281 ms (-26.8 %)**. 60 FPS group: p95 18 → 17 ms, p99 19/18 → 18 ms, worst 42 → 21 ms, no >33.4 ms frame.
+
+Microbenchmarks (median of three; ns per call, default group): `getProperty('camHUD.canvas.__transform.a')` 1.9 µs → 0.9 µs; `setProperty` same path 2.1 → 0.95 µs; `getPropertyFromClass('flixel.FlxG', ...)` 1.4–1.5 → 0.5–0.65 µs; `getPropertyFromGroup` 1.2 → 0.6 µs; `setTextString` same value 0.85 → 0.35 µs; **window title same value 300 µs → 0.9 µs**; updateCam replica 1.7 µs/call → 0.806 µs/call (**≈127 → ≈60 µs/frame**). Together Maxwell's script API cost goes **≈438 → ≈66 µs/frame (-85 %)**.
+
+Process memory: WorkingSet amplitude 75–77 MB before / 74–79 MB after, PrivateMemory 80–83 MB before / 83–85 MB after (60 FPS group 95–108 MB / 90–106 MB). The large private-memory sawtooth is therefore not caused by these script paths and remains an engine/GC/resource-cache question (the Lua heap only accounts for 0.23–0.31 MB).
+
+#### Verification
+
+- `haxelib run lime build windows -64 --haxeflag="--no-output"` → exit 0; full `haxelib run lime build windows -64` → exit 0 (3m02s). The generated `obj/src/llua/Lua_helper.cpp` contains the shadow code (`__ArgCount`, `__string_hash_get`, cached state slots).
+- Semantic regression (`temp/script-perf/lead_semantics.lua`, 35 edge cases covering single/deep paths, `[index]`, group/class access, aliases, `allowMaps`, window title same-value, unknown fields and missing objects) is **line-for-line identical** between baseline and after (`semantics-baseline.txt` vs `semantics-after.txt`); `script_log.txt` has no error lines in either run.
+- Harness and raw data: `temp/script-perf/BASELINE.md`, `AFTER.md`, `baseline-data/`, `run-bench.ps1`, `bench.lua`, `lead_semantics.lua`; flixel details in `flixel-notes.md`, bridge details in `lua-bridge-notes.md` (all under the git-ignored `temp/`).
+
+---
+
 ### Acknowledgments
 
 A huge thank you to all testers — your feedback has been invaluable in shaping SeiunEngine into what it is today.
 
 ---
 
-*This changelog covers all significant changes from June 19 to December 27, 2026.*
+*This changelog covers all significant changes from June 19, 2026 to January 1, 2027.*
