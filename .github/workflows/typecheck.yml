@@ -33,6 +33,25 @@ jobs:
         with:
           haxe-version: ${{ env.HAXE_VERSION }}
 
+      # A fresh checkout has no ndll/ in the lime git dependency, so the first
+      # `haxelib run lime` bootstraps the host lime.ndll by compiling it with
+      # hxcpp (tools/RunScript.hx). On Linux that compile pulls the SDL3/Vulkan
+      # headers through X11/Xlib.h - without these packages it fails at minute
+      # one and the bootstrap leaves the step waiting until the job timeout.
+      # Same packages the release Linux leg installs in build-desktop.
+      - name: Install system dependencies
+        shell: bash
+        run: |
+          sudo apt-get update \
+            -o Acquire::Retries=3 \
+            -o Acquire::http::Timeout=10 \
+            -o Acquire::https::Timeout=10 \
+            -o Acquire::Languages=none || true
+          sudo apt-get install -y --no-install-recommends libvlc-dev libvlccore-dev \
+            libgl1-mesa-dev libglu1-mesa-dev libx11-dev \
+            libasound2-dev libxext-dev libxi-dev libxrandr-dev libxinerama-dev \
+            libpulse-dev
+
       # Same dependency install the release legs run: hmm.json -> haxelib,
       # plus the fork patches setup/Main.hx applies.
       - name: Install haxelib dependencies
