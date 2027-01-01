@@ -3,9 +3,14 @@ Seiun Engine (FNF-SeiunEngine)
 
 Author and maintainer: mo_hong
   https://github.com/mohong2/FNF-SeiunEngine
+Copyright 2025-2027 mo_hong and SeiunEngine contributors
 
 Seiun Engine is a fork of Friday Night Funkin' - Psych Engine (0.6.3),
 distributed under the Apache License, Version 2.0 (see LICENSE).
+
+When redistributing Seiun Engine or a derivative work based on its source
+code, keep this NOTICE file (or reproduce its attribution notices in your
+documentation or in-game credits), along with the LICENSE file.
 
 Psych Engine
   Copyright (C) Shadow Mario, RiverOaken, Yoshubs and Psych Engine

@@ -36,6 +36,9 @@ For the complete development history, see the [changelog](CHANGELOG_SeiunEngine.
 
 This engine inevitably has its shortcomings. These engines provided valuable references for it, and they truly did an outstanding job. Thank you to everyone willing to share their ideas and experience, and thanks to the FNF engine community for its continued support.
 
+> [!NOTE]
+> **On engine comparisons.** We don't claim SeiunEngine is better or worse than any other FNF engine — every engine makes different trade-offs, so use whatever actually fits your project. And for the record: engine wars are childish bullshit — quit that shit and go make something instead.
+
 - **[Psych Engine 0.6.3](https://github.com/ShadowMario/FNF-PsychEngine/tree/0.6.3) / [0.7.3](https://github.com/ShadowMario/FNF-PsychEngine/tree/0.7.3) / [1.0.4](https://github.com/ShadowMario/FNF-PsychEngine/tree/1.0.4)** (Shadow Mario and the Psych Engine team) — 0.6.3 is this engine's base; the 0.7.3 and 1.0.4 sources were the main references for the compatibility layer.
 - **[H-Slice](https://github.com/Moxie-FNF-stuff/H-Slice)** (HRK.EXEX) — note-performance reference: off-screen culling, object pooling, batch skipping, fast note sorting, Botplay readouts and batched resolution, etc.; some script function signatures were also referenced (e.g. `addWiggleEffect`).
 - **[JS Engine](https://github.com/JordanSantiagoYT/FNF-JS-Engine)** (Jordan Santiago) — note-performance reference.
@@ -219,4 +222,19 @@ For full instructions see [`docs/online-usage.md`](docs/online-usage.md); the wi
 
 ## License
 
-Licensed under the **Apache License 2.0** — the same open-source license as Psych Engine. See [`LICENSE`](LICENSE) for the full text, and [`NOTICE`](NOTICE) for third-party attributions.
+SeiunEngine's **source code** is licensed under the [Apache License 2.0](LICENSE), the same license as Psych Engine. See [`NOTICE`](NOTICE) for third-party attributions.
+
+**If you redistribute SeiunEngine or a build based on it:**
+
+- include a copy of the [LICENSE](LICENSE);
+- keep the copyright notices and the [`NOTICE`](NOTICE) file (or reproduce its attribution notices in your docs / in-game credits);
+- mark the files you changed;
+- keep proper credit to SeiunEngine, Psych Engine and the other projects listed in NOTICE.
+
+**Not covered by the Apache 2.0 license:**
+
+- *Friday Night Funkin'* assets, name and logo remain the property of The Funkin' Crew Inc. (All Rights Reserved);
+- the SeiunEngine name, logo and original branding artwork are not licensed for reuse as another engine's branding;
+- bundled third-party libraries keep their own licenses (e.g. HaxeFlixel, OpenFL, Lime, hxcpp, hxvlc).
+
+You are free to use, modify, fork and redistribute the code — including commercially and in closed-source projects — as long as the requirements above are met.

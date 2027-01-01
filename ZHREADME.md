@@ -36,6 +36,9 @@ SeiunEngine（星云引擎，前身为 MohongEngine）是由 mo_hong 开发的 F
 
 本引擎也难免会有不足之处。这些引擎为本引擎提供了宝贵的参考，他们做得真的很出色。谢谢每一位愿意分享思路与经验的朋友，也谢谢 FNF 引擎社区一直以来的支持。
 
+> [!NOTE]
+> **关于引擎比较。** 我们不会说 SeiunEngine 比别的 FNF 引擎更好或更差——每个引擎取舍不同，选适合你项目的就行。顺便说一句：引擎互撕很幼稚，纯属狗屁——少整这套，不如去写点东西。
+
 - **[Psych Engine 0.6.3](https://github.com/ShadowMario/FNF-PsychEngine/tree/0.6.3) / [0.7.3](https://github.com/ShadowMario/FNF-PsychEngine/tree/0.7.3) / [1.0.4](https://github.com/ShadowMario/FNF-PsychEngine/tree/1.0.4)**（Shadow Mario 与 Psych Engine 团队）—— 0.6.3 是本引擎的基础；0.7.3 与 1.0.4 的源码是兼容层的主要参考。
 - **[H-Slice](https://github.com/Moxie-FNF-stuff/H-Slice)**（HRK.EXEX）—— Note 性能优化参考：离屏剔除、对象池复用、批量跳过、快速排序、Botplay 读数与批量结算等，部分脚本函数签名也有参考（如 `addWiggleEffect`）。
 - **[JS Engine](https://github.com/JordanSantiagoYT/FNF-JS-Engine)**（Jordan Santiago）—— Note 性能优化参考。
@@ -219,4 +222,19 @@ lime build ios -arm64
 
 ## 许可证
 
-本项目基于 **Apache License 2.0** 授权 —— 与 Psych Engine 相同的开源许可。完整文本见 [`LICENSE`](LICENSE)，第三方署名见 [`NOTICE`](NOTICE)。
+SeiunEngine 的**源代码**基于 [Apache License 2.0](LICENSE) 授权，与 Psych Engine 相同。第三方署名见 [`NOTICE`](NOTICE)。
+
+**再分发 SeiunEngine 或基于它的构建时：**
+
+- 附带一份 [LICENSE](LICENSE)；
+- 保留版权声明与 [`NOTICE`](NOTICE) 文件（或在文档 / 游戏内制作人员名单中复现其中的归属声明）；
+- 标明你修改过的文件；
+- 保留对 SeiunEngine、Psych Engine 及 NOTICE 中列出的其他项目的署名。
+
+**不在 Apache 2.0 许可范围内：**
+
+- *Friday Night Funkin'* 的素材、名称与 logo 仍归 The Funkin' Crew Inc. 所有（All Rights Reserved）；
+- SeiunEngine 的名称、logo 与原创品牌美术不得被用作其他引擎的品牌；
+- 随附的第三方库保留各自许可证（如 HaxeFlixel、OpenFL、Lime、hxcpp、hxvlc）。
+
+在满足上述条件的前提下，你可以自由使用、修改、fork 和再分发代码——包括商用与闭源项目。

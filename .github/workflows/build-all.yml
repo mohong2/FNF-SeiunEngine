@@ -184,7 +184,11 @@ jobs:
                 mobile=1
               fi
             done
+            if [ "$mobile" -eq 1 ]; then
+              cp ../LICENSE ../NOTICE ../dist/
+            fi
             if [ "$mobile" -eq 0 ] && [ -n "$(ls -A "$d" 2>/dev/null)" ]; then
+              cp ../LICENSE ../NOTICE "$d"/
               zip -r "../dist/${d}-${VERSION}.zip" "$d"
             fi
           done
