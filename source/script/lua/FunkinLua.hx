@@ -107,11 +107,15 @@ class FunkinLua {
 	static var pathSplitCacheCount:Int = 0;
 	static final PATH_SPLIT_CACHE_LIMIT:Int = 2048;
 
-	/** 与 variable.split('.') 等价；相同路径复用同一数组（只读）。 */
-	public static function splitPropertyPath(variable:String):Array<String>
+	/**
+	 * 与 variable.split('.') 等价；相同路径复用同一数组（只读）。
+	 * inline + mapGet: 命中时只剩一次 ::__string_hash_get（原来还要一次 Map.get 的 Haxe 调用/栈帧）；
+	 * 缓存未命中才走 split / set / 清表。
+	 */
+	public static inline function splitPropertyPath(variable:String):Array<String>
 	{
 		if (variable == null) return null;
-		var cached:Array<String> = pathSplitCache.get(variable);
+		var cached:Array<String> = mapGet(pathSplitCache, variable);
 		if (cached != null) return cached;
 		var split:Array<String> = variable.split('.');
 		if (pathSplitCacheCount >= PATH_SPLIT_CACHE_LIMIT)
@@ -130,15 +134,143 @@ class FunkinLua {
 	 */
 	static var classResolveCache:Map<String, Dynamic> = new Map();
 
-	static function resolveScriptClass(classVar:String):Dynamic
+	static inline function resolveScriptClass(classVar:String):Dynamic
 	{
 		if (classVar == null) return null;
-		var cached:Dynamic = classResolveCache.get(classVar);
+		// mapGet 内联的是同一个 StringMap.get（::__string_hash_get），省掉每次 getPropertyFromClass
+		// / setPropertyFromClass / callMethodFromClass 的一次 Haxe 调用+栈帧。只缓存非 null 结果。
+		var cached:Dynamic = mapGet(classResolveCache, classVar);
 		if (cached != null) return cached;
 		var resolved:Dynamic = Type.resolveClass(classVar);
 		if (resolved != null) classResolveCache.set(classVar, resolved);
 		return resolved;
 	}
+
+	// ------------------------------------------------------------------
+	// 热路径小工具：把 Haxe 标准库包装层内联掉，语义与对应标准函数逐条相同。
+	//   mapGet/mapExists  : StringMap.get/exists 的 Haxe 调用 + HX_STACKFRAME 换成它们内部
+	//                       直接调用的同一个 hxcpp C 函数 __string_hash_get / __string_hash_exists
+	//                       (std/cpp/_std/haxe/ds/StringMap.hx 的实现就是这两行)。未命中返回
+	//                       null / false，与 Map 一致。
+	//   reflectGet/Set    : cpp/_std/Reflect.hx 的 getProperty/setProperty 原样展开
+	//                       (o->__Field(field, ::hx::paccAlways) / __SetField(...))，省掉 Reflect
+	//                       的 Haxe 调用/栈帧；null 行为不变（get 返回 null，set 是 no-op）。
+	//   isOfTypeFast      : Std.isOfType 在 cpp 上就是 __instanceof(v, t)；null 返回 false。
+	//   isScriptInt       : Type.typeof(v) == TInt 在 cpp 上就是 v.__GetType() == 0xFF。
+	//   isGroupMap        : 原先 switch(Type.typeof(v)) 的四个 Map 类判定；见 getGroupStuff。
+	// 非 cpp 平台一律回落到原标准函数/原写法，保证多平台语义不变。先用局部变量接住参数，
+	// 避免 __cpp__ 宏里对同一表达式求值两次。
+	// ------------------------------------------------------------------
+	#if cpp
+	static inline function mapGet<V>(t:Map<String, V>, key:String):Null<V>
+	{
+		return untyped __cpp__("::__string_hash_get(({0})->h, {1})", t, key);
+	}
+	static inline function mapExists<V>(t:Map<String, V>, key:String):Bool
+	{
+		return untyped __cpp__("::__string_hash_exists(({0})->h, {1})", t, key);
+	}
+	static inline function reflectGet(o:Dynamic, field:String):Dynamic
+	{
+		if (o == null) return null;
+		var __o:Dynamic = o;
+		return untyped __cpp__("(({0}).mPtr->__Field({1}, ::hx::paccAlways))", __o, field);
+	}
+	static inline function reflectSet(o:Dynamic, field:String, value:Dynamic):Void
+	{
+		if (o == null) return;
+		var __o:Dynamic = o;
+		untyped __cpp__("({0}).mPtr->__SetField({1}, {2}, ::hx::paccAlways)", __o, field, value);
+	}
+	static inline function isOfTypeFast(v:Dynamic, t:Dynamic):Bool
+	{
+		return v != null && untyped __global__.__instanceof(v, t);
+	}
+	static inline function isScriptInt(v:Dynamic):Bool
+	{
+		if (v == null) return false;
+		var __v:Dynamic = v;
+		return untyped __cpp__("(({0}).mPtr->__GetType() == 0xFF)", __v);
+	}
+	/**
+	 * getGroupStuff 原实现用 switch(Type.typeof(v)) 匹配 StringMap/ObjectMap/IntMap/EnumValueMap：
+	 * 每次调用都是一次 Type.typeof Haxe 调用，而且对普通类实例（如 scale 的 FlxPoint、animation）
+	 * Type.typeof 会 new 一个 ValueType.TClass 枚举。四个 Map 都是普通 Haxe 类，__GetType() 为
+	 * vtClass(8)；其余标签（String/Array/Int64/abstract/object/...）的 Type.typeof 不可能是这四个
+	 * TClass 分支。所以先看 vt 值，再直接比较 __GetClass() 与四个 Map 类（与 switch 的 TClass(...)
+	 * 模式是同一个类指针相等比较，不匹配子类，语义完全一致）。
+	 */
+	static inline function isGroupMap(v:Dynamic):Bool
+	{
+		if (v == null) return false;
+		var __v:Dynamic = v;
+		var vt:Int = untyped __cpp__("(({0}).mPtr ? ({0}).mPtr->__GetType() : 0)", __v);
+		if (vt != 8) return false; // vtClass
+		var cls:Dynamic = untyped __cpp__("::Dynamic(({0}).mPtr->__GetClass())", __v);
+		return cls == haxe.ds.StringMap || cls == haxe.ds.ObjectMap || cls == haxe.ds.IntMap || cls == haxe.ds.EnumValueMap;
+	}
+	#else
+	static inline function mapGet<V>(t:Map<String, V>, key:String):Null<V>
+		return t.get(key);
+	static inline function mapExists<V>(t:Map<String, V>, key:String):Bool
+		return t.exists(key);
+	static inline function reflectGet(o:Dynamic, field:String):Dynamic
+		return Reflect.getProperty(o, field);
+	static inline function reflectSet(o:Dynamic, field:String, value:Dynamic):Void
+		Reflect.setProperty(o, field, value);
+	static inline function isOfTypeFast(v:Dynamic, t:Dynamic):Bool
+		return Std.isOfType(v, t);
+	static inline function isScriptInt(v:Dynamic):Bool
+		return Type.typeof(v) == ValueType.TInt;
+	static inline function isGroupMap(v:Dynamic):Bool
+	{
+		return switch (Type.typeof(v))
+		{
+			case TClass(haxe.ds.StringMap) | TClass(haxe.ds.ObjectMap) | TClass(haxe.ds.IntMap) | TClass(haxe.ds.EnumValueMap): true;
+			default: false;
+		};
+	}
+	#end
+
+	#if LUA_ALLOWED
+	/**
+	 * Convert.toLua 的等价内联版：只把 null/bool/int/float/string 这五种基本类型直接 push
+	 * （与 Convert.toLua 的 Type.typeof 分支一一对应：TNull/TBool/TInt/TFloat/TClass(String)），
+	 * 其余类型（Array/StringMap/ObjectMap/TObject/枚举/函数/类实例/Int64/未知类型及其
+	 * enableUnsupportedTraces 行为）原样交给 Convert.toLua。用于 callInner 给脚本回调传参
+	 * （每个回调 1~2 个参数；Convert.toLua 的 Haxe 调用 + Type.typeof 内联掉）。
+	 */
+	static inline function pushLuaArg(l:State, val:Dynamic):Void {
+		#if cpp
+		if (val == null) { Lua.pushnil(l); return; }
+		var __v:Dynamic = val;
+		var vt:Int = untyped __cpp__("(({0}).mPtr ? ({0}).mPtr->__GetType() : 0)", __v);
+		switch (vt) {
+			case 0xFF: Lua.pushinteger(l, cast(__v, Int));
+			case 1: Lua.pushnumber(l, cast(__v, Float));
+			case 2: Lua.pushboolean(l, cast(__v, Bool));
+			case 3: Lua.pushstring(l, cast(__v, String));
+			default: Convert.toLua(l, __v);
+		}
+		#else
+		Convert.toLua(l, val);
+		#end
+	}
+	/**
+	 * Convert.fromLua 的等价内联版：nil/bool/number/string 直接读（与 Convert.fromLua 的
+	 * 相同分支），table/function/不支持的类型的转换与 trace 行为原样交给 Convert.fromLua。
+	 * 用于 callInner 读取脚本回调的返回值（栈顶 -1）。
+	 */
+	static inline function fromLuaFast(l:State, v:Int):Dynamic {
+		switch (Lua.type(l, v)) {
+			case Lua.LUA_TNIL: return null;
+			case Lua.LUA_TBOOLEAN: return Lua.toboolean(l, v);
+			case Lua.LUA_TNUMBER: return Lua.tonumber(l, v);
+			case Lua.LUA_TSTRING: return Lua.tostring(l, v);
+			default: return Convert.fromLua(l, v);
+		}
+	}
+	#end
 
 	//public var errorHandler:String->Void;
 	#if LUA_ALLOWED
@@ -1610,7 +1742,7 @@ class FunkinLua {
 
 		Lua_helper.add_callback(lua, "getProperty", function(variable:String, ?allowMaps:Bool = false) {
 			if (CompatEngine.compatMode()) {
-				var replaced:String = replaceMap.get(variable);
+				var replaced:String = mapGet(replaceMap, variable);
 				if (replaced != null) variable = replaced;
 			}
 
@@ -1647,7 +1779,7 @@ class FunkinLua {
 			// 1.0.4: allowInstances —— 允许把 instanceArg() 生成的字符串还原成对象。
 			if (allowInstances) value = parseInstanceValue(value);
 			if (CompatEngine.compatMode()) {
-				var extras = extraMap.get(variable);
+				var extras:Array<{target: String, val: Dynamic}> = mapGet(extraMap, variable);
 				if (extras != null) {
 					for (item in extras) {
 						var extraVal = (item.val != null) ? item.val : value;
@@ -1660,7 +1792,7 @@ class FunkinLua {
 					}
 				}
 
-				var replaced:String = replaceMap.get(variable);
+				var replaced:String = mapGet(replaceMap, variable);
 				if (replaced != null) variable = replaced;
 			}
 
@@ -1691,9 +1823,13 @@ class FunkinLua {
 		}*/
 		Lua_helper.add_callback(lua, "getPropertyFromGroup", function(obj:String, index:Int, variable:Dynamic, ?allowMaps:Bool = false):Dynamic {
 			var shitMyPants:Array<String> = splitPropertyPath(obj);
-			var realObject:Dynamic = Reflect.getProperty(getInstance(), obj);
+			// 多段 obj 只走 getPropertyLoopThingWhatever；旧代码先 Reflect.getProperty(getInstance(), obj)
+			// 再覆盖，那次读取的结果永远被丢弃（obj 含 '.' 时不可能是真实字段名，无副作用）。
+			var realObject:Dynamic;
 			if(shitMyPants.length>1)
 				realObject = getPropertyLoopThingWhatever(shitMyPants, true, false);
+			else
+				realObject = reflectGet(getInstance(), obj);
 
 			// 1.0.4 保持原行为，不改变 nil 语义
 			if (CompatEngine.is104())
@@ -1701,7 +1837,7 @@ class FunkinLua {
 				// unspawnNotes 现在是 ChartNotes (列式存储): 每一行 get() 出来都是一次性 DTO,
 				// 必须从 store 取行 —— 模组 custom_notetypes 脚本正是靠
 				// getPropertyFromGroup('unspawnNotes', i, 'noteType') 认出自己的音符的。
-				if(Std.isOfType(realObject, ChartNotes.ChartNotesData))
+				if(isOfTypeFast(realObject, ChartNotes.ChartNotesData))
 				{
 					var store:ChartNotes.ChartNotesData = cast realObject;
 					var row:Dynamic = store.get(index);
@@ -1711,13 +1847,13 @@ class FunkinLua {
 						Lua.pushnil(lua);
 						return null;
 					}
-					var rowResult:Dynamic = (Type.typeof(variable) == ValueType.TInt)
-						? Reflect.getProperty(row, Std.string(variable))
+					var rowResult:Dynamic = (isScriptInt(variable))
+						? reflectGet(row, Std.string(variable))
 						: getGroupStuff(row, variable);
 					if(rowResult == null) Lua.pushnil(lua);
 					return Int64Util.toScript(rowResult);
 				}
-				if(Std.isOfType(realObject, FlxTypedGroup))
+				if(isOfTypeFast(realObject, FlxTypedGroup))
 				{
 					var result104:Dynamic = getGroupStuff(realObject.members[index], variable);
 					if(result104 == null) Lua.pushnil(lua);
@@ -1727,7 +1863,7 @@ class FunkinLua {
 				var leArray104:Dynamic = realObject[index];
 				if(leArray104 != null) {
 					var result104:Dynamic = null;
-					if(Type.typeof(variable) == ValueType.TInt)
+					if(isScriptInt(variable))
 						result104 = leArray104[variable];
 					else
 						result104 = getGroupStuff(leArray104, variable);
@@ -1744,7 +1880,7 @@ class FunkinLua {
 			if(realObject == null) return 0;
 
 			// 同上: ChartNotes 列式存储要走 store.get() 取行。
-			if(Std.isOfType(realObject, ChartNotes.ChartNotesData))
+			if(isOfTypeFast(realObject, ChartNotes.ChartNotesData))
 			{
 				var store:ChartNotes.ChartNotesData = cast realObject;
 				var row:Dynamic = store.get(index);
@@ -1753,14 +1889,14 @@ class FunkinLua {
 					luaTrace("getPropertyFromGroup: Object #" + index + " from group: " + obj + " doesn't exist!", false, false, FlxColor.RED);
 					return 0;
 				}
-				var rowResult:Dynamic = (Type.typeof(variable) == ValueType.TInt)
-					? Reflect.getProperty(row, Std.string(variable))
+				var rowResult:Dynamic = (isScriptInt(variable))
+					? reflectGet(row, Std.string(variable))
 					: getGroupStuff(row, variable);
 				if(rowResult == null) return 0;
 				return Int64Util.toScript(rowResult);
 			}
 
-			if(Std.isOfType(realObject, FlxTypedGroup))
+			if(isOfTypeFast(realObject, FlxTypedGroup))
 			{
 				if(realObject.members == null || index < 0 || index >= realObject.members.length)
 					return 0;
@@ -1772,7 +1908,7 @@ class FunkinLua {
 			var leArray:Dynamic = realObject[index];
 			if(leArray != null) {
 				var result:Dynamic = null;
-				if(Type.typeof(variable) == ValueType.TInt)
+				if(isScriptInt(variable))
 					result = leArray[variable];
 				else
 					result = getGroupStuff(leArray, variable);
@@ -1787,9 +1923,12 @@ class FunkinLua {
 			if (allowInstances) value = parseInstanceValue(value);
 			if(obj == null || variable == null) return;
 			var shitMyPants:Array<String> = splitPropertyPath(obj);
-			var realObject:Dynamic = Reflect.getProperty(getInstance(), obj);
+			// 同 getPropertyFromGroup：多段 obj 时那次 Reflect.getProperty 结果会被覆盖，直接跳过。
+			var realObject:Dynamic;
 			if(shitMyPants.length>1)
 				realObject = getPropertyLoopThingWhatever(shitMyPants, true, false);
+			else
+				realObject = reflectGet(getInstance(), obj);
 
 			if(realObject == null)
 			{
@@ -1800,7 +1939,7 @@ class FunkinLua {
 			// unspawnNotes 是 ChartNotes (列式存储): 直接写 get() 出来的一次性 DTO 会丢,
 			// 表现就是"custom_notetypes 的贴图/属性全部变回原版"。liveAt() 把这一行钉住,
 			// 之后读取、出谱拿到的都是同一个对象 —— 与旧版 Array<Note> 行为一致。
-			if(Std.isOfType(realObject, ChartNotes.ChartNotesData))
+			if(isOfTypeFast(realObject, ChartNotes.ChartNotesData))
 			{
 				var store:ChartNotes.ChartNotesData = cast realObject;
 				var row:Dynamic = store.liveAt(index);
@@ -1808,7 +1947,7 @@ class FunkinLua {
 				return;
 			}
 
-			if(Std.isOfType(realObject, FlxTypedGroup)) {
+			if(isOfTypeFast(realObject, FlxTypedGroup)) {
 				if(realObject.members == null || index < 0 || index >= realObject.members.length)
 				{
 					luaTrace("setPropertyFromGroup: Object #" + index + " from group: " + obj + " doesn't exist!", false, false, FlxColor.RED);
@@ -1822,7 +1961,7 @@ class FunkinLua {
 
 			var leArray:Dynamic = realObject[index];
 			if(leArray != null) {
-				if(Type.typeof(variable) == ValueType.TInt) {
+				if(isScriptInt(variable)) {
 					leArray[variable] = value;
 					return;
 				}
@@ -1940,11 +2079,13 @@ class FunkinLua {
 			
 		});
 		Lua_helper.add_callback(lua, "callMethodFromClass", function(className:String, funcToRun:String, ?args:Array<Dynamic> = null) {
-			var resolvedClass:Dynamic = Type.resolveClass(className);
+			// 原解析顺序不变（先用原名，再 backend. 前缀，再 objects. 前缀），只是把 Type.resolveClass
+			// 换成只缓存非 null 结果的 resolveScriptClass（Haxe 类注册后不会卸载，缓存不会过期）。
+			var resolvedClass:Dynamic = resolveScriptClass(className);
 			if(resolvedClass == null && StringTools.startsWith(className, 'backend.'))
-				resolvedClass = Type.resolveClass(className.substr(8));
+				resolvedClass = resolveScriptClass(className.substr(8));
 			else if(resolvedClass == null && StringTools.startsWith(className, 'objects.'))
-				resolvedClass = Type.resolveClass(className.substr(8));
+				resolvedClass = resolveScriptClass(className.substr(8));
 			return callMethodFromObject(resolvedClass, funcToRun, args);
 		});
 		Lua_helper.add_callback(lua, "createInstance", function(variableToSave:String, className:String, ?args:Array<Dynamic> = null) {
@@ -1958,7 +2099,8 @@ class FunkinLua {
 				{
 					resolvedName = 'Character';
 				}
-				var myType:Dynamic = Type.resolveClass(resolvedName);
+				// 与 Type.resolveClass 相同，只是缓存非 null 结果（createInstance 常按同一个类名反复建对象）。
+				var myType:Dynamic = resolveScriptClass(resolvedName);
 				if(myType == null)
 				{
 					luaTrace('createInstance: Class "' + className + '" not found!', false, false, FlxColor.RED);
@@ -2001,7 +2143,7 @@ class FunkinLua {
 
 		Lua_helper.add_callback(lua, "getPropertyFromClass", function(classVar:String, variable:String, ?allowMaps:Bool = false) {
 			if (classVar != null) {
-				var aliased:String = classPathMap.get(classVar);
+				var aliased:String = mapGet(classPathMap, classVar);
 				if (aliased != null) classVar = aliased;
 			}
 			// 类解析结果缓存：模组常把 getPropertyFromClass('flixel.FlxG', ...) 放在逐帧路径里。
@@ -2025,7 +2167,7 @@ class FunkinLua {
 		Lua_helper.add_callback(lua, "setPropertyFromClass", function(classVar:String, variable:String, value:Dynamic, ?allowMaps:Bool = false, ?allowInstances:Bool = false) {
 			if (allowInstances) value = parseInstanceValue(value);
 			if (classVar != null) {
-				var aliased:String = classPathMap.get(classVar);
+				var aliased:String = mapGet(classPathMap, classVar);
 				if (aliased != null) classVar = aliased;
 			}
 			var myClass:Dynamic = resolveScriptClass(classVar);
@@ -4806,7 +4948,11 @@ class FunkinLua {
 		return false;
 	}
 
-	public static function getPropertyLoop(split:Array<String>, ?checkForTextsToo:Bool = true, ?getProperty:Bool=true, ?allowMaps:Bool = false):Dynamic
+	/**
+	 * inline: getProperty/setProperty 每次调用都会经过它（只有 3 个真实调用点），内联后省掉一次
+	 * Haxe 调用+栈帧；内部 getObjectDirectly / getVarInArray 仍是独立函数调用。
+	 */
+	public static inline function getPropertyLoop(split:Array<String>, ?checkForTextsToo:Bool = true, ?getProperty:Bool=true, ?allowMaps:Bool = false):Dynamic
 	{
 		var obj:Dynamic = getObjectDirectly(split[0], checkForTextsToo);
 		var end = split.length;
@@ -4873,14 +5019,18 @@ public static function getModSetting(saveTag:String, ?modName:String = null):Dyn
 	return null;
 	#end
 }
-	/** Get the variables map from whichever MusicBeatState is currently active */
-	static function getStateVars():Map<String, Dynamic> {
+	/**
+	 * Get the variables map from whichever MusicBeatState is currently active.
+	 * inline: 每个 getProperty 深路径会经 getObjectDirectly / 每段 getVarInArray / setVarInArray 调它
+	 * 4~5 次，内联后只是一次 PlayState.instance 判空 + 字段读（非 PlayState 才走 isOfTypeFast 回退）。
+	 */
+	static inline function getStateVars():Map<String, Dynamic> {
 		if (PlayState.instance != null)
 			return PlayState.instance.variables;
 		var state = FlxG.state;
-		if (Std.isOfType(state, MusicBeatState))
+		if (isOfTypeFast(state, MusicBeatState))
 			return cast(state, MusicBeatState).variables;
-		if (Std.isOfType(state, MusicBeatSubstate))
+		if (isOfTypeFast(state, MusicBeatSubstate))
 			return cast(state, MusicBeatSubstate).variables;
 		return null;
 	}
@@ -4893,13 +5043,13 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 		{
 			var splitProps:Array<String> = variable.split('[');
 			var target:Dynamic = null;
-			if(stateVars != null && stateVars.exists(splitProps[0]))
+			if(stateVars != null && mapExists(stateVars, splitProps[0]))
 			{
-				var retVal:Dynamic = stateVars.get(splitProps[0]);
+				var retVal:Dynamic = mapGet(stateVars, splitProps[0]);
 				if(retVal != null)
 					target = retVal;
 			}
-			else target = Reflect.getProperty(instance, splitProps[0]);
+			else target = reflectGet(instance, splitProps[0]);
 
 			for (i in 1...splitProps.length)
 			{
@@ -4920,7 +5070,7 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 			return value;
 		}
 
-		if(stateVars != null && stateVars.exists(variable))
+		if(stateVars != null && mapExists(stateVars, variable))
 		{
 			stateVars.set(variable, value);
 			return value;
@@ -4931,7 +5081,7 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 		// 标题与当前值相同就跳过，避免每帧一次原生 SetWindowTitle 调用与系统窗口重绘。
 		// 只处理 title 这个纯字符串属性，且只在新值与当前值完全一致时跳过，语义不变。
 		#if sys
-		if (instance != null && variable == 'title' && Std.isOfType(instance, lime.ui.Window))
+		if (instance != null && variable == 'title' && isOfTypeFast(instance, lime.ui.Window))
 		{
 			var window:lime.ui.Window = cast instance;
 			if (Std.isOfType(value, String) && window.title == (cast value : String))
@@ -4963,7 +5113,7 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 		{
 			try
 			{
-				Reflect.setProperty(instance, variable, value);
+				reflectSet(instance, variable, value);
 				return value;
 			}
 			catch(e:Dynamic)
@@ -4975,10 +5125,10 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 		}
 		// ChartNotes: 整行赋值写不回列式存储(也没有意义), 直接忽略 —— 同时避免
 		// Reflect.setProperty 抛 Invalid field:<下标> 把整个脚本回调打断。
-		if(instance != null && Std.isOfType(instance, ChartNotes.ChartNotesData) && Std.parseInt(variable) != null)
+		if(instance != null && isOfTypeFast(instance, ChartNotes.ChartNotesData) && Std.parseInt(variable) != null)
 			return value;
 
-		Reflect.setProperty(instance, variable, value);
+		reflectSet(instance, variable, value);
 		return value;
 	}
 
@@ -4990,14 +5140,14 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 		{
 			var splitProps:Array<String> = variable.split('[');
 			var target:Dynamic = null;
-			if(stateVars != null && stateVars.exists(splitProps[0]))
+			if(stateVars != null && mapExists(stateVars, splitProps[0]))
 			{
-				var retVal:Dynamic = stateVars.get(splitProps[0]);
+				var retVal:Dynamic = mapGet(stateVars, splitProps[0]);
 				if(retVal != null)
 					target = retVal;
 			}
 			else
-				target = Reflect.getProperty(instance, splitProps[0]);
+				target = reflectGet(instance, splitProps[0]);
 
 			for (i in 1...splitProps.length)
 			{
@@ -5017,21 +5167,22 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 		if(allowMaps && isMap(instance))
 			return Int64Util.toScript(instance.get(variable));
 
-		if(stateVars != null && stateVars.exists(variable))
+		if(stateVars != null)
 		{
-			var retVal:Dynamic = stateVars.get(variable);
+			// exists+get 两次查表合并成一次 get：key 存在但值为 null 时旧代码也继续往下走，语义相同。
+			var retVal:Dynamic = mapGet(stateVars, variable);
 			if(retVal != null)
 				return Int64Util.toScript(retVal);
 		}
 
 		// unspawnNotes 等 ChartNotes 列式存储: 数字段是行下标, Reflect 取不到, 要走 store。
-		if(instance != null && Std.isOfType(instance, ChartNotes.ChartNotesData))
+		if(instance != null && isOfTypeFast(instance, ChartNotes.ChartNotesData))
 		{
 			var rowIdx:Null<Int> = Std.parseInt(variable);
 			if(rowIdx != null) return (cast instance : ChartNotes.ChartNotesData).get(rowIdx);
 		}
 
-		return Int64Util.toScript(Reflect.getProperty(instance, variable));
+		return Int64Util.toScript(reflectGet(instance, variable));
 	}
 	static function parseInstances(args:Array<Dynamic>)
 	{
@@ -5082,7 +5233,8 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 	{
 		if(args == null) args = [];
 
-		var split:Array<String> = funcStr.split('.');
+		// splitPropertyPath 与 funcStr.split('.') 等价，但相同方法路径复用同一只读数组（不修改它）。
+		var split:Array<String> = splitPropertyPath(funcStr);
 		var funcToRun:Function = null;
 		var obj:Dynamic = classObj;
 		//trace('start: ' + obj);
@@ -5131,24 +5283,27 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 	{
 		var state = getInstance();
 		// Check modchart texts from current state
-		if (Std.isOfType(state, MusicBeatState)) {
+		// isOfTypeFast / mapExists / mapGet / reflectGet：与原 Std.isOfType / Map.exists+get /
+		// Reflect.getProperty 是同一批底层调用，只去掉包装层的 Haxe 调用+栈帧（setTextString
+		// 每帧都会经过这里）。保留 exists 语义：key 存在但值为 null 时旧代码直接 return null。
+		if (isOfTypeFast(state, MusicBeatState)) {
 			var mState:MusicBeatState = cast state;
-			if (mState.modchartTexts.exists(name))
-				return mState.modchartTexts.get(name);
-		} else if (Std.isOfType(state, MusicBeatSubstate)) {
+			if (mapExists(mState.modchartTexts, name))
+				return mapGet(mState.modchartTexts, name);
+		} else if (isOfTypeFast(state, MusicBeatSubstate)) {
 			var mSub:MusicBeatSubstate = cast state;
-			if (mSub.modchartTexts.exists(name))
-				return mSub.modchartTexts.get(name);
+			if (mapExists(mSub.modchartTexts, name))
+				return mapGet(mSub.modchartTexts, name);
 		}
 		if (PlayState.instance != null)
 		{
 			// 存下结果，避免同一个字段反射读两次（原代码判空和返回各读一次）。
-			var direct:FlxText = Reflect.getProperty(PlayState.instance, name);
+			var direct:FlxText = reflectGet(PlayState.instance, name);
 			if (direct != null) return direct;
 		}
-		return Reflect.getProperty(FlxG.state, name);
+		return reflectGet(FlxG.state, name);
 	}
-	public static function getTargetInstance()
+	public static inline function getTargetInstance()
 	{
 		if (PlayState.instance == null)
 			return FlxG.state;
@@ -5385,23 +5540,21 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 		var value:Dynamic;
 		if(variable.indexOf('.') > -1) {
 			var killMe:Array<String> = splitPropertyPath(variable);
-			var coverMeInPiss:Dynamic = Reflect.getProperty(leArray, killMe[0]);
+			var coverMeInPiss:Dynamic = reflectGet(leArray, killMe[0]);
 			for (i in 1...killMe.length-1) {
-				coverMeInPiss = Reflect.getProperty(coverMeInPiss, killMe[i]);
+				coverMeInPiss = reflectGet(coverMeInPiss, killMe[i]);
 			}
-			switch(Type.typeof(coverMeInPiss)){
-				case ValueType.TClass(haxe.ds.StringMap) | ValueType.TClass(haxe.ds.ObjectMap) | ValueType.TClass(haxe.ds.IntMap) | ValueType.TClass(haxe.ds.EnumValueMap):
-					value = coverMeInPiss.get(killMe[killMe.length-1]);
-				default:
-					value = Reflect.getProperty(coverMeInPiss, killMe[killMe.length-1]);
-			};
+			// isGroupMap: 与原来的 switch(Type.typeof(...)) 完全相同的四个 Map 类判定，但不分配
+			// ValueType.TClass 枚举；非 Map（scale 的 FlxPoint、animation 等类实例）直接走 reflectGet。
+			if(isGroupMap(coverMeInPiss))
+				value = coverMeInPiss.get(killMe[killMe.length-1]);
+			else
+				value = reflectGet(coverMeInPiss, killMe[killMe.length-1]);
 		} else {
-			switch(Type.typeof(leArray)){
-				case ValueType.TClass(haxe.ds.StringMap) | ValueType.TClass(haxe.ds.ObjectMap) | ValueType.TClass(haxe.ds.IntMap) | ValueType.TClass(haxe.ds.EnumValueMap):
-					value = leArray.get(variable);
-				default:
-					value = Reflect.getProperty(leArray, variable);
-			};
+			if(isGroupMap(leArray))
+				value = leArray.get(variable);
+			else
+				value = reflectGet(leArray, variable);
 		}
 		// Int64 计数 (sicks/goods/...) 给 Lua 前转成脚本能直接算术的类型。
 		return Int64Util.toScript(value);
@@ -5435,16 +5588,17 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 	}
 
 	function setGroupStuff(leArray:Dynamic, variable:String, value:Dynamic) {
+		// 注: 原实现只有 Reflect.get/setProperty（没有 Map 分支），这里只把 Reflect 包装内联，语义不变。
 		if(variable.indexOf('.') > -1) {
 			var killMe:Array<String> = splitPropertyPath(variable);
-			var coverMeInPiss:Dynamic = Reflect.getProperty(leArray, killMe[0]);
+			var coverMeInPiss:Dynamic = reflectGet(leArray, killMe[0]);
 			for (i in 1...killMe.length-1) {
-				coverMeInPiss = Reflect.getProperty(coverMeInPiss, killMe[i]);
+				coverMeInPiss = reflectGet(coverMeInPiss, killMe[i]);
 			}
-			Reflect.setProperty(coverMeInPiss, killMe[killMe.length-1], value);
+			reflectSet(coverMeInPiss, killMe[killMe.length-1], value);
 			return;
 		}
-		Reflect.setProperty(leArray, variable, value);
+		reflectSet(leArray, variable, value);
 	}
 
 	function resetTextTag(tag:String) {
@@ -5705,6 +5859,21 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 	 * text/loop protection would change.
 	 */
 	var nilCallbacks:Map<String, Int> = null;
+	/**
+	 * ScriptLog.isLifecycle() 的结果缓存。LIFECYCLE 是 ScriptLog 里的 static final 表，不会变；
+	 * 但 callInner 每次回调都要问一次（再叠加一次 StringMap.exists 的 Haxe 调用）。这里按回调名
+	 * 缓存 Bool（存 Dynamic，false 也是非 null 的 vtBool），命中只剩一次内联 __string_hash_get。
+	 */
+	static var lifecycleCache:Map<String, Dynamic> = new Map();
+	static inline function isLifecycleCallback(func:String):Bool
+	{
+		if (func == null) return false;
+		var cached:Dynamic = mapGet(lifecycleCache, func);
+		if (cached != null) return cast cached;
+		var res:Bool = backend.ScriptLog.isLifecycle(func);
+		lifecycleCache.set(func, res);
+		return res;
+	}
 	/** Bumped whenever script code ran in this state (its globals may have changed). */
 	var globalsEpoch:Int = 0;
 	/** Depth of Lua.pcall frames of this state (see probeStamp()); a counter, not a flag,
@@ -5798,7 +5967,7 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 		lastCalledFunction = func;
 		// 只记录生命周期回调（见 ScriptLog.isLifecycle）：这里是唯一的分发汇聚点，
 		// 所以 PlayState 覆盖 callOnLuas 也拦不住它；高频回调不记，避免每次回调写文件。
-		if(backend.ScriptLog.isLifecycle(func))
+		if(isLifecycleCallback(func))
 			backend.ScriptLog.write('cb', scriptName + ' <- ' + func);
 		try {
 			if(lua == null) return Function_Continue;
@@ -5808,7 +5977,7 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 			var stamp:Int = probeStamp();
 			if (stamp >= 0 && nilCallbacks != null)
 			{
-				var seen:Null<Int> = nilCallbacks.get(func);
+				var seen:Null<Int> = mapGet(nilCallbacks, func);
 				if (seen != null && seen == stamp) return Function_Continue;
 			}
 
@@ -5843,7 +6012,7 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 				return Function_Continue;
 			}
 
-			for (arg in args) Convert.toLua(lua, arg);
+			for (arg in args) pushLuaArg(lua, arg);
 			// While the chunk runs, engine callbacks it triggers can re-enter this same state,
 			// so probeStamp() reports -1 for that window.
 			luaExecDepth++;
@@ -5877,7 +6046,7 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 			}
 
 			// If successful, pass and then return the result.
-			var result:Dynamic = cast Convert.fromLua(lua, -1);
+			var result:Dynamic = fromLuaFast(lua, -1);
 			if (result == null) result = Function_Continue;
 
 			Lua.pop(lua, 1);
@@ -6111,20 +6280,33 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 		// getLuaObject() 的返回类型是 FlxSprite, 先走它就会把 FlxSound 当成精灵返回。
 		var coverMeInPiss:Dynamic = null;
 		var vars = getStateVars();
-		if (vars != null && vars.exists(objectName)) coverMeInPiss = vars.get(objectName);
+		// exists+get 合并成一次 mapGet：key 存在但值为 null 时旧代码的 coverMeInPiss 也是 null，后续分支相同。
+		if (vars != null) coverMeInPiss = mapGet(vars, objectName);
 		if (coverMeInPiss == null && PlayState.instance != null)
 		{
 			// 等价于 PlayState.instance.getLuaObject(objectName, checkForTextsToo)，但 variables
 			// 表在上面已经查过了（PlayState.instance != null 时 getStateVars() 就是它），
 			// 这里只补查 modchartSprites / modchartTexts，省掉每个属性路径一次重复的 Map.exists。
 			var playState = PlayState.instance;
-			if (playState.modchartSprites.exists(objectName))
-				coverMeInPiss = playState.modchartSprites.get(objectName);
-			else if (checkForTextsToo && playState.modchartTexts.exists(objectName))
-				coverMeInPiss = playState.modchartTexts.get(objectName);
+			// 保留 exists 语义（key 存在但值为 null 时旧代码不会继续查 modchartTexts），只是把
+			// StringMap.exists/get 的 Haxe 调用换成内联的同一个 C 函数。
+			if (mapExists(playState.modchartSprites, objectName))
+				coverMeInPiss = mapGet(playState.modchartSprites, objectName);
+			else if (checkForTextsToo && mapExists(playState.modchartTexts, objectName))
+				coverMeInPiss = mapGet(playState.modchartTexts, objectName);
 		}
 		if(coverMeInPiss==null)
-			coverMeInPiss = getVarInArrayOutsideStateVars(getInstance(), objectName);
+		{
+			// 原 getVarInArrayOutsideStateVars(getInstance(), objectName) 就地展开（只此一个调用点）：
+			// 省一次 Haxe 调用，并且调用方已查过 variables / modchartSprites / modchartTexts，不再重复查。
+			var fallbackInstance:Dynamic = getInstance();
+			if (objectName.indexOf('[') > -1)
+				coverMeInPiss = getVarInArray(fallbackInstance, objectName, false);
+			else if (fallbackInstance != null && isOfTypeFast(fallbackInstance, ChartNotes.ChartNotesData) && Std.parseInt(objectName) != null)
+				coverMeInPiss = (cast fallbackInstance : ChartNotes.ChartNotesData).get(Std.parseInt(objectName));
+			else
+				coverMeInPiss = Int64Util.toScript(reflectGet(fallbackInstance, objectName));
+		}
 
 		// 诊断: 脚本读 sound_<tag> 却什么都没找到时记一条(去重, 最多 30 条),
 		// 用来定位"带 tag 的音效到底进没进变量表 / 在哪个 state 里"。
@@ -6138,22 +6320,6 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 		return coverMeInPiss;
 	}
 
-	/**
-	 * getVarInArray(instance, variable, false) 的快路径：调用方已经确认 variable 不在当前
-	 * state 的变量表里（或那里的值是 null），所以省掉又一次 getStateVars()/Map.exists。
-	 * 数组下标语法和 ChartNotes 列式存储仍然走原来的完整分支。
-	 */
-	static function getVarInArrayOutsideStateVars(instance:Dynamic, variable:String):Dynamic
-	{
-		if (variable.indexOf('[') > -1)
-			return getVarInArray(instance, variable, false);
-		if (instance != null && Std.isOfType(instance, ChartNotes.ChartNotesData))
-		{
-			var rowIdx:Null<Int> = Std.parseInt(variable);
-			if (rowIdx != null) return (cast instance : ChartNotes.ChartNotesData).get(rowIdx);
-		}
-		return Int64Util.toScript(Reflect.getProperty(instance, variable));
-	}
 
 	/**
 	 * Gives a frame to a sprite a script built without an image: called when it is added to the state
@@ -6289,7 +6455,7 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 		#end
 	}
 
-	public static function getInstance()
+	public static inline function getInstance()
 	{
 		if (PlayState.instance == null)
 			return FlxG.state;

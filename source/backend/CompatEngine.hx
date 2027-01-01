@@ -66,6 +66,13 @@ class CompatEngine
 		_valid = false;
 	}
 
+	/**
+	 * 每次判断都对当前存档/上下文做一次廉价校验（_valid 快路径）；模组、曲目或回放上下文切换
+	 * 都会改这些字段，所以不能省略。下面的 is063/is073/is104/isModern/compatMode/current/
+	 * stopOnPreHitStop 都标了 inline：sync() 本来就已经 inline，但调用外层判断仍是一次 Haxe
+	 * 调用 + HX_STACKFRAME（getProperty/setProperty/FromGroup 等脚本热路径每帧上百次）。
+	 * 内联只复制校验逻辑，不改变任何状态与优先级语义。
+	 */
 	inline static function sync():Void
 	{
 		var d:SaveVariables = ClientPrefs.data;
@@ -177,28 +184,28 @@ class CompatEngine
 	 * 返回当前生效的引擎标识 ("Auto" 已被解析为具体版本)。
 	 * Auto 语义: 旧 `compatibility_mode` 开 = 0.7.3, 关 = 0.6.3。
 	 */
-	public static function current():String
+	public static inline function current():String
 	{
 		sync();
 		return _resolved;
 	}
 
 	/** 当前是否模拟 Psych Engine 0.6.3。 */
-	public static function is063():Bool
+	public static inline function is063():Bool
 	{
 		sync();
 		return _c063;
 	}
 
 	/** 当前是否模拟 Psych Engine 0.7.3。 */
-	public static function is073():Bool
+	public static inline function is073():Bool
 	{
 		sync();
 		return _c073;
 	}
 
 	/** 当前是否模拟 Psych Engine 1.0.4。 */
-	public static function is104():Bool
+	public static inline function is104():Bool
 	{
 		sync();
 		return _c104;
@@ -211,7 +218,7 @@ class CompatEngine
 	 *  - goodNoteHit / opponentNoteHit 使用 Math.round(Math.abs(noteData))
 	 *  - goodNoteHitPre / opponentNoteHitPre 回调
 	 */
-	public static function isModern():Bool
+	public static inline function isModern():Bool
 	{
 		sync();
 		return _cModern;
@@ -221,14 +228,14 @@ class CompatEngine
 	 * 旧版 `compatibility_mode` 布尔语义 (供 Lua/HScript 全局变量与
 	 * 错误信息风格等沿用): 非 0.6.3 即为 true。
 	 */
-	public static function compatMode():Bool
+	public static inline function compatMode():Bool
 	{
 		sync();
 		return !_c063;
 	}
 
 	/** 1.0.4 专属: 命中回调的 Pre 阶段是否在返回 Function_Stop 时提前中止。 */
-	public static function stopOnPreHitStop():Bool
+	public static inline function stopOnPreHitStop():Bool
 	{
 		sync();
 		return _c104;

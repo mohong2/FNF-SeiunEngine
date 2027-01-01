@@ -31,15 +31,35 @@ class Int64Util
      * (turning it into a Float would break array indexing and Int-typed arguments). Negative
      * values and anything >= 2^31 come back as TClass(cpp.Int64); those are the ones Lua's
      * Convert.toLua would push as nil and HScript would treat as a string in arithmetic.
+     *
+     * cpp 快路径: 旧实现每次调用都走 Type.typeof(value)（一次 Haxe 调用；对 String/Array/
+     * 普通类实例还会 new 一个 ValueType.TClass 枚举）再匹配 TClass。hxcpp 的 Dynamic 标签
+     * (hx/Object.h 的 hxObjectType) 是 vtNull=0, vtFloat=1, vtBool=2, vtString=3, vtObject=4,
+     * vtArray=5, vtFunction=6, vtEnum=7, vtClass=8, vtInt64=9, vtInt=0xFF。Type.typeof 只把
+     * 0xFF/1/2 映射成 TInt/TFloat/TBool，把 6/4/7 映射成 TFunction/TObject/TEnum，其余
+     * (String/Array/类实例/cpp.Int64/abstract) 都是 TClass。而 Int64.isInt64 在 cpp 上由
+     * cpp/Int64.h 的 Int64Handler dhoIs 实现，只对 __GetType()==vtInt || vtInt64 为真：
+     * vtInt 的 Type.typeof 是 TInt 走 default 原样返回，所以真正会被转换成 Float 的只有
+     * vtInt64(9)（Dynamic(cpp::Int64) 只有 -1..255 存成 IntData，其余都是 vtInt64 的 Int64Data）。
+     * 因此只要看 __GetType()==9：其它标签（包括 String/Array/类对象）直接原样返回，结果与旧
+     * 实现逐条相同，且不再有 Type.typeof 调用与 TClass 枚举分配。函数保持 inline，调用点
+     * 同样省掉一次 Haxe 调用；先用局部变量接住参数，避免 __cpp__ 里求值两次。
      */
-    public static function toScript(value:Dynamic):Dynamic
+    public static inline function toScript(value:Dynamic):Dynamic
     {
         if (value == null) return null;
+        #if cpp
+        var __v:Dynamic = value;
+        var vt:Int = untyped __cpp__("(({0}).mPtr ? ({0}).mPtr->__GetType() : 0)", __v);
+        if (vt == 9) return toFloat(cast __v);
+        return __v;
+        #else
         return switch (Type.typeof(value))
         {
             case TClass(_): Int64.isInt64(value) ? toFloat(cast value) : value;
             default: value;
-        }
+        };
+        #end
     }
 
     public static function fromDynamic(v:Dynamic, ?fallback:Int64 = 0):Int64
