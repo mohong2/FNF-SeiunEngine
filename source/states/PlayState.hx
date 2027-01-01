@@ -761,6 +761,12 @@ class PlayState extends MusicBeatState
 	public var phillyWindowEvent:BGSprite;
 	public var trainSound:FlxSound;
 
+	// 'Blammed Lights' (restored from 0.4.2) keeps its own black overlay and current light id so it
+	// can never collide with Philly Glow's blammedLightsBlack / curLightEvent.
+	private var blammedLightsOverlay:FlxSprite;
+	private var blammedLightsOverlayTween:FlxTween;
+	private var blammedLightsCurrent:Int = 0;
+
 	public var phillyGlowGradient:PhillyGlow.PhillyGlowGradient;
 	public var phillyGlowParticles:FlxTypedGroup<PhillyGlow.PhillyGlowParticle>;
 
@@ -5373,7 +5379,130 @@ class PlayState extends MusicBeatState
 		// what custom_events scripts are loaded from below.
 		if(!eventPushedMap.exists(event.event)) {
 			eventPushedMap.set(event.event, true);
+			// 0.4.2's 'Blammed Lights' overlay is global (it works on every stage); create it
+			// before the stage's eventPushed so a stage sprite can be layered above it.
+			if(event.event == 'Blammed Lights') ensureBlammedLightsOverlay();
 			if (stageBackdrop != null) stageBackdrop.eventPushed(event);
+		}
+	}
+
+	/**
+	 * The black overlay of the restored 0.4.2 'Blammed Lights' event.
+	 * Created lazily: charts without the event never allocate it.
+	 */
+	private function ensureBlammedLightsOverlay():Void
+	{
+		if(blammedLightsOverlay != null) return;
+
+		// 0.4.2: a black ModchartSprite covering twice the screen, in front of every stage sprite
+		// and behind the character groups.
+		blammedLightsOverlay = new FlxSprite(FlxG.width * -0.5, FlxG.height * -0.5).makeGraphic(Std.int(FlxG.width * 2), Std.int(FlxG.height * 2), FlxColor.BLACK);
+		blammedLightsOverlay.alpha = 0;
+
+		var position:Int = -1;
+		for(group in [gfGroup, dadGroup, boyfriendGroup]) {
+			var idx:Int = members.indexOf(group);
+			if(idx >= 0 && (position < 0 || idx < position)) position = idx;
+		}
+		if(position < 0) position = members.length;
+		insert(position, blammedLightsOverlay);
+	}
+
+	private function cancelBlammedLightsOverlayTween():Void
+	{
+		if(blammedLightsOverlayTween != null) {
+			blammedLightsOverlayTween.cancel();
+			blammedLightsOverlayTween = null;
+		}
+	}
+
+	private function tweenBlammedLightsChar(char:Character, from:FlxColor, to:FlxColor):Void
+	{
+		if(char == null) return;
+		if(char.colorTween != null) char.colorTween.cancel();
+		char.colorTween = FlxTween.color(char, 1, from, to, {onComplete: function(twn:FlxTween) {
+			char.colorTween = null;
+		}, ease: FlxEase.quadInOut});
+	}
+
+	/**
+	 * Restored from Psych Engine 0.4.2's 'Blammed Lights' event.
+	 * Value 1: 0 / invalid = turn off, 1..5 = blue/green/pink/red/orange, anything else = random.
+	 * Value 2 is unused. The semantics (including "same value as the active light turns it off",
+	 * the instant snap when switching before the 1s transition ends, and no ClientPrefs checks)
+	 * mirror 0.4.2's PlayState.triggerEventNote branch.
+	 */
+	private function triggerBlammedLights(value1:String):Void
+	{
+		var lightId:Int = 0;
+		if(value1 != null) {
+			var parsed:Null<Int> = Std.parseInt(value1);
+			if(parsed != null) lightId = parsed;
+		}
+
+		if(lightId > 0 && blammedLightsCurrent != lightId) {
+			if(lightId > 5) lightId = FlxG.random.int(1, 5, [blammedLightsCurrent]);
+
+			var color:Int = 0xffffffff;
+			switch(lightId) {
+				case 1: //Blue
+					color = 0xff31a2fd;
+				case 2: //Green
+					color = 0xff31fd8c;
+				case 3: //Pink
+					color = 0xfff794f7;
+				case 4: //Red
+					color = 0xfff96d63;
+				case 5: //Orange
+					color = 0xfffba633;
+			}
+			blammedLightsCurrent = lightId;
+			ensureBlammedLightsOverlay();
+
+			if(blammedLightsOverlay.alpha == 0) {
+				cancelBlammedLightsOverlayTween();
+				blammedLightsOverlayTween = FlxTween.tween(blammedLightsOverlay, {alpha: 1}, 1, {ease: FlxEase.quadInOut, onComplete: function(twn:FlxTween) {
+					blammedLightsOverlayTween = null;
+				}});
+
+				var chars:Array<Character> = [boyfriend, gf, dad];
+				for (char in chars) {
+					if(char == null) continue;
+					tweenBlammedLightsChar(char, FlxColor.WHITE, color);
+				}
+			} else {
+				cancelBlammedLightsOverlayTween();
+				blammedLightsOverlay.alpha = 1;
+
+				var chars:Array<Character> = [boyfriend, gf, dad];
+				for (char in chars) {
+					if(char == null) continue;
+					if(char.colorTween != null) char.colorTween.cancel();
+					char.colorTween = null;
+				}
+				if(dad != null) dad.color = color;
+				if(boyfriend != null) boyfriend.color = color;
+				if(gf != null) gf.color = color;
+			}
+
+			// The stage handles its own lighting part ('Blammed Lights' is a no-op on other stages).
+			if(stageBackdrop != null) stageBackdrop.eventTrigger('Blammed Lights', Std.string(lightId), '');
+		} else {
+			if(blammedLightsOverlay != null && blammedLightsOverlay.alpha != 0) {
+				cancelBlammedLightsOverlayTween();
+				blammedLightsOverlayTween = FlxTween.tween(blammedLightsOverlay, {alpha: 0}, 1, {ease: FlxEase.quadInOut, onComplete: function(twn:FlxTween) {
+					blammedLightsOverlayTween = null;
+				}});
+			}
+
+			if(stageBackdrop != null) stageBackdrop.eventTrigger('Blammed Lights', '0', '');
+
+			var chars:Array<Character> = [boyfriend, gf, dad];
+			for (char in chars) {
+				if(char == null) continue;
+				tweenBlammedLightsChar(char, char.color, FlxColor.WHITE);
+			}
+			blammedLightsCurrent = 0;
 		}
 	}
 
@@ -5702,6 +5831,8 @@ class PlayState extends MusicBeatState
 					char.colorTween.active = false;
 				}
 			}
+			if (blammedLightsOverlayTween != null) blammedLightsOverlayTween.active = false;
+			if (stageBackdrop is PhillyStage) cast(stageBackdrop, PhillyStage).setBlammedLightsTweenActive(false);
 
 			for (tween in modchartTweens) {
 				tween.active = false;
@@ -5738,6 +5869,8 @@ class PlayState extends MusicBeatState
 					char.colorTween.active = true;
 				}
 			}
+			if (blammedLightsOverlayTween != null) blammedLightsOverlayTween.active = true;
+			if (stageBackdrop is PhillyStage) cast(stageBackdrop, PhillyStage).setBlammedLightsTweenActive(true);
 
 			for (tween in modchartTweens) {
 				tween.active = true;
@@ -6814,6 +6947,9 @@ class PlayState extends MusicBeatState
 				var value:Int = Std.parseInt(value1);
 				if(Math.isNaN(value) || value < 1) value = 1;
 				gfSpeed = value;
+
+			case 'Blammed Lights':
+				triggerBlammedLights(value1);
 
 			case 'Philly Glow':
 				if (stageBackdrop != null) stageBackdrop.eventTrigger(eventName, value1, value2);
@@ -11062,6 +11198,8 @@ if (CompatEngine.isModern() && hasActiveScripts()) {
 		_eventCursor = 0;
 
 		// Destroy stage backdrop
+		cancelBlammedLightsOverlayTween();
+		blammedLightsOverlay = null;
 		if (stageBackdrop != null)
 		{
 			stageBackdrop.destroy();

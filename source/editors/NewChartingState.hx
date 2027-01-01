@@ -109,6 +109,7 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 			['Dadbattle Spotlight', Language.get('newchartEditor_dadbattle_spotlight', "Used in Dad Battle,\nValue 1: 0/1 = ON/OFF,\n2 = Target Dad\n3 = Target BF")],
 			['Hey!', Language.get('newchartEditor_hey', "Plays the \"Hey!\" animation from Bopeebo,\nValue 1: BF = Only Boyfriend, GF = Only Girlfriend,\nSomething else = Both.\nValue 2: Custom animation duration,\nleave it blank for 0.6s")],
 			['Set GF Speed', Language.get('newchartEditor_set_gf_speed', "Sets GF head bopping speed,\nValue 1: 1 = Normal speed,\n2 = 1/2 speed, 4 = 1/4 speed etc.\nUsed on Fresh during the beatbox parts.\n\nWarning: Value must be integer!")],
+			['Blammed Lights', Language.get('newchartEditor_blammed_lights', "Value 1: 0 = Turn off, 1 = Blue, 2 = Green,\n3 = Pink, 4 = Red, 5 = Orange, Anything else = Random.")],
 			['Philly Glow', Language.get('newchartEditor_philly_glow', "Exclusive to Week 3\nValue 1: 0/1/2 = OFF/ON/Reset Gradient\n \nNo, i won't add it to other weeks.")],
 			['Kill Henchmen', Language.get('newchartEditor_kill_henchmen', "For Mom's songs, don't use this please, i love them :(")],
 			['Add Camera Zoom', Language.get('newchartEditor_add_camera_zoom', "Used on MILF on that one \"hard\" part\nValue 1: Camera zoom add (Default: 0.015)\nValue 2: UI zoom add (Default: 0.03)\nLeave the values blank if you want to use Default.")],

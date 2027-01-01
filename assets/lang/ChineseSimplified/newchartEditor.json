@@ -3,6 +3,7 @@
   "newchartEditor_dadbattle_spotlight": "用于Dad Battle,\n值1: 0/1 = 开/关,\n2 = 目标Dad\n3 = 目标BF",
   "newchartEditor_hey": "播放Bopeebo里的\"Hey!\"动画,\n值1: BF = 只有Boyfriend, GF = 只有Girlfriend,\n其他 = 两个都有。\n值2: 自定义动画时长,\n留空则为0.6秒",
   "newchartEditor_set_gf_speed": "设置GF的点头速度,\n值1: 1 = 正常速度,\n2 = 1/2速度, 4 = 1/4速度等等。\n用在Fresh的beatbox部分。\n\n注意: 值必须是整数！",
+  "newchartEditor_blammed_lights": "值1: 0 = 关闭, 1 = 蓝, 2 = 绿,\n3 = 粉, 4 = 红, 5 = 橙, 其它值 = 随机。",
   "newchartEditor_philly_glow": "第三周专属\n值1: 0/1/2 = 关/开/重置渐变\n \n不会，我不会把它加到其他周。",
   "newchartEditor_kill_henchmen": "Mom的歌用的，别用这个求你了，我爱他们 :(",
   "newchartEditor_add_camera_zoom": "用在MILF那个\"难的\"部分\n值1: 镜头缩放增量 (默认: 0.015)\n值2: UI缩放增量 (默认: 0.03)\n想用默认值的话就留空。",

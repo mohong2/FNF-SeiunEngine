@@ -31,6 +31,15 @@ class PhillyStage extends StageBackdrop
 	public var trainCooldown:Int = 0;
 	public var startedMoving:Bool = false;
 
+	// ---- Blammed Lights (restored from 0.4.2) ----
+	// 0.4.2 showed the event's light as a separate sprite (phillyCityLightsEvent member) above the
+	// black overlay while the normal city lights were hidden. Current stages only have the single
+	// tintable phillyWindow, so the event gets its own copy of that window.
+	var blammedLightWindow:BGSprite;
+	var blammedLightFadeTween:FlxTween;
+	var blammedLighting:Bool = false; // window is owned by Blammed Lights (ON or fading out)
+	var blammedLightActive:Bool = false; // event is currently ON (not fading out)
+
 	public function new(playState:PlayState)
 	{
 		super(playState, 'philly');
@@ -117,7 +126,26 @@ class PhillyStage extends StageBackdrop
 		if (playState.curBeat % 4 == 0)
 		{
 			playState.curLight = FlxG.random.int(0, playState.phillyLightsColors.length - 1, [playState.curLight]);
-			if (playState.phillyWindow != null)
+
+			if (blammedLighting)
+			{
+				// The normal light index keeps rolling while the event owns the window (0.4.2 kept
+				// updating phillyCityLights in the background). Once the event is OFF, the normal
+				// window returns here, exactly when 0.4.2's beatHit made its city lights visible.
+				if (!blammedLightActive)
+				{
+					cancelBlammedLightFade();
+					blammedLighting = false;
+					if (blammedLightWindow != null) blammedLightWindow.visible = false;
+					if (playState.phillyWindow != null)
+					{
+						playState.phillyWindow.visible = true;
+						playState.phillyWindow.color = playState.phillyLightsColors[playState.curLight];
+						playState.phillyWindow.alpha = 1;
+					}
+				}
+			}
+			else if (playState.phillyWindow != null)
 			{
 				playState.phillyWindow.color = playState.phillyLightsColors[playState.curLight];
 				playState.phillyWindow.alpha = 1;
@@ -144,7 +172,13 @@ class PhillyStage extends StageBackdrop
 	 */
 	override public function eventPushed(event:EventNote):Void
 	{
-		if (event == null || event.event != 'Philly Glow') return;
+		if (event == null) return;
+		if (event.event == 'Blammed Lights')
+		{
+			ensureBlammedLightWindow();
+			return;
+		}
+		if (event.event != 'Philly Glow') return;
 
 		playState.blammedLightsBlack = new FlxSprite(FlxG.width * -0.5, FlxG.height * -0.5).makeGraphic(Std.int(FlxG.width * 2), Std.int(FlxG.height * 2), FlxColor.BLACK);
 		playState.blammedLightsBlack.visible = false;
@@ -169,6 +203,11 @@ class PhillyStage extends StageBackdrop
 
 	override public function eventTrigger(eventName:String, value1:String, value2:String):Bool
 	{
+		if (eventName == 'Blammed Lights')
+		{
+			handleBlammedLights(value1);
+			return true;
+		}
 		if (eventName != 'Philly Glow') return false;
 
 		var lightId:Int = Std.parseInt(value1);
@@ -272,6 +311,102 @@ class PhillyStage extends StageBackdrop
 		}
 
 		return true;
+	}
+
+	// ---- Blammed Lights helpers ----
+
+	function ensureBlammedLightWindow():Void
+	{
+		if (blammedLightWindow != null || playState.phillyWindow == null) return;
+
+		// Same texture / position / scale as the stage's phillyWindow (compare the 'Philly Glow'
+		// window event above), since this sprite stands in for 0.4.2's event city lights.
+		blammedLightWindow = new BGSprite('philly/window', playState.phillyWindow.x, playState.phillyWindow.y, 0.3, 0.3);
+		blammedLightWindow.setGraphicSize(Std.int(blammedLightWindow.width * 0.85));
+		blammedLightWindow.updateHitbox();
+		blammedLightWindow.visible = false;
+
+		// PlayState inserts the Blammed Lights overlay right before the character groups; putting
+		// this sprite at the same spot puts it above the overlay and below the characters, which
+		// is where 0.4.2's event city lights were layered.
+		var pos:Int = playState.members.indexOf(playState.gfGroup);
+		if (pos < 0) pos = playState.members.length;
+		playState.insert(pos, blammedLightWindow);
+	}
+
+	function cancelBlammedLightFade():Void
+	{
+		if (blammedLightFadeTween != null)
+		{
+			blammedLightFadeTween.cancel();
+			blammedLightFadeTween = null;
+		}
+	}
+
+	/** PlayState passes the already-resolved light id (1..5), or '0' when the event is OFF. */
+	function handleBlammedLights(value1:String):Void
+	{
+		var lightId:Int = 0;
+		if (value1 != null)
+		{
+			var parsed:Null<Int> = Std.parseInt(value1);
+			if (parsed != null) lightId = parsed;
+		}
+
+		if (lightId > 0)
+		{
+			ensureBlammedLightWindow();
+			cancelBlammedLightFade();
+			blammedLighting = true;
+			blammedLightActive = true;
+			if (playState.phillyWindow != null) playState.phillyWindow.visible = false;
+			if (blammedLightWindow != null)
+			{
+				blammedLightWindow.visible = true;
+				blammedLightWindow.alpha = 1;
+				if (playState.phillyLightsColors != null && lightId <= playState.phillyLightsColors.length)
+					blammedLightWindow.color = playState.phillyLightsColors[lightId - 1];
+			}
+		}
+		else
+		{
+			// 0.4.2's OFF branch hid the normal lights and faded the previously selected light
+			// out over one second; the normal lights only returned on the next beat (% 4 == 0).
+			if (!blammedLighting)
+			{
+				// OFF without a previous ON: 0.4.2 still hid the normal lights until the beat.
+				blammedLighting = true;
+				blammedLightActive = false;
+				if (playState.phillyWindow != null) playState.phillyWindow.visible = false;
+			}
+			else if (blammedLightActive)
+			{
+				blammedLightActive = false;
+				if (blammedLightWindow != null)
+				{
+					cancelBlammedLightFade();
+					blammedLightWindow.alpha = 1;
+					blammedLightWindow.visible = true;
+					blammedLightFadeTween = FlxTween.tween(blammedLightWindow, {alpha: 0}, 1, {ease: FlxEase.quadInOut, onComplete: function(twn:FlxTween) {
+						blammedLightFadeTween = null;
+					}});
+				}
+			}
+			// Already fading out: keep the existing fade running (0.4.2 behaves the same).
+		}
+	}
+
+	/** Pause / resume the fade-out tween together with PlayState's other event tweens. */
+	public function setBlammedLightsTweenActive(active:Bool):Void
+	{
+		if (blammedLightFadeTween != null) blammedLightFadeTween.active = active;
+	}
+
+	override public function destroy():Void
+	{
+		cancelBlammedLightFade();
+		blammedLightWindow = null; // the sprite is a PlayState member and is destroyed with the state
+		super.destroy();
 	}
 
 	// ---- Train helpers ----
