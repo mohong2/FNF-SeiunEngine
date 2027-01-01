@@ -620,6 +620,9 @@ class TitleState extends MusicBeatState
 			skipIntro();
 		else
 			initialized = true;
+
+		try backend.gfx.GfxMemory.commitAll('title-intro') catch (e:Dynamic) {}
+		try backend.GcState.collect() catch (e:Dynamic) {}
 	}
 
 	function flashReveal(duration:Float = 0.6):Void
