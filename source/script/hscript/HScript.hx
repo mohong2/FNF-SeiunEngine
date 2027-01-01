@@ -1457,6 +1457,10 @@ class HScript
 			// Always log via TraceManager so we can see the error in the console
 			// even when ClientPrefs / Language are not yet initialized.
 			TraceManager.error('trace.hscript.error', 'HScript error in {}: {}', [scriptDir + '/' + scriptName, message]);
+			// Also record it in ScriptLog: the crash report includes recent script errors
+			// (and logs/script_log.txt keeps them for inspection).
+			backend.ScriptLog.write('error', 'hscript ' + scriptDir + '/' + scriptName
+				+ (callback != null ? ' :: ' + callback : '') + ' :: ' + message);
 		}
 
 		if (ClientPrefs.data == null) return;

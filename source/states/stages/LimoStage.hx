@@ -201,6 +201,14 @@ class LimoStage extends StageBackdrop
 	}
 
 	// ---- Event: Kill Henchmen ----
+	/** Handles the 'Kill Henchmen' chart event and script triggerEvent calls for the limo stage. */
+	override public function eventTrigger(eventName:String, value1:String, value2:String):Bool
+	{
+		if (eventName != 'Kill Henchmen') return false;
+		killHenchmen();
+		return true;
+	}
+
 	public function killHenchmen():Void
 	{
 		if (!ClientPrefs.data.lowQuality && ClientPrefs.data.violence)

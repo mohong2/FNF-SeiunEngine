@@ -26,6 +26,10 @@ import sys.FileSystem;
 class SystemDiag
 {
 	public static var LOG_TAIL:Int = 400;
+	/** Number of recent script log lines included in the crash dump (from ScriptLog's in-memory ring). */
+	public static var SCRIPT_LOG_TAIL:Int = 120;
+	/** Number of recent script errors included in the crash dump. */
+	public static var SCRIPT_ERROR_TAIL:Int = 40;
 	public static var EXTENSIONS_CAP:Int = 1500;
 	/** How many earlier crash files the index lists (they are never reproduced). */
 	public static var NATIVE_LOG_INDEX:Int = 8;
@@ -84,6 +88,18 @@ class SystemDiag
 		out.push('');
 		out.push('--- Recent Game Log (last ' + LOG_TAIL + ' of ' + TraceManager.getCount() + ' entries) ---');
 		traceLogLines(out, LOG_TAIL);
+
+		// Script errors: Lua/HScript callback errors and script load failures. Previously they
+		// only appeared in logs/script_log.txt (in 0.6.3 mode Lua errors do not even reach
+		// TraceManager), so the crash dump could not show which mod script failed first. Read
+		// them from ScriptLog's in-memory ring; the disk log being disabled or unwritable does
+		// not matter.
+		out.push('');
+		out.push('--- Recent Script Errors (last ' + SCRIPT_ERROR_TAIL + '; full log: logs/script_log.txt) ---');
+		scriptErrorLines(out);
+		out.push('');
+		out.push('--- Recent Script Log (last ' + SCRIPT_LOG_TAIL + ' of ' + backend.ScriptLog.memoryCount() + ' lines) ---');
+		scriptLogLines(out, SCRIPT_LOG_TAIL);
 
 		return out.join('\n');
 	}
@@ -613,6 +629,32 @@ class SystemDiag
 	// ============================================================
 	// Helpers
 	// ============================================================
+
+	/** Recent script errors (Lua/HScript) from ScriptLog's in-memory ring. */
+	static function scriptErrorLines(out:Array<String>):Void
+	{
+		var lines:Array<String> = null;
+		try { lines = backend.ScriptLog.recentErrors(SCRIPT_ERROR_TAIL); } catch (e:Dynamic) { lines = null; }
+		if (lines == null || lines.length == 0)
+		{
+			out.push('(no script errors recorded this session)');
+			return;
+		}
+		for (l in lines) out.push(l);
+	}
+
+	/** Recent script diagnostics (load / plan / callback / error / state lines). */
+	static function scriptLogLines(out:Array<String>, tail:Int):Void
+	{
+		var lines:Array<String> = null;
+		try { lines = backend.ScriptLog.recentTail(tail); } catch (e:Dynamic) { lines = null; }
+		if (lines == null || lines.length == 0)
+		{
+			out.push('(no script log lines recorded this session)');
+			return;
+		}
+		for (l in lines) out.push(l);
+	}
 
 	/** Query the four GL identity strings + extension list once (session-stable). */
 	static function captureGlInfo():Void

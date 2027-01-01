@@ -39,6 +39,20 @@ class ScriptLog
 	public static var maxLines:Int = 20000;
 
 	/**
+	 * Number of recent lines kept in memory for the crash report.
+	 *
+	 * The on-disk log is the long-term record; the crash report needs "what happened just
+	 * before the crash". This buffer does not touch the disk and only keeps the most recent
+	 * lines for SystemDiag to embed in the crash dump. At crash time the ScriptLog file handle
+	 * may already be unwritable, so the in-memory copy is the reliable one.
+	 */
+	public static var recentCap:Int = 240;
+	/** Number of recent script error lines kept in memory for the crash report. */
+	public static var recentErrorCap:Int = 40;
+	static var recentLines:Array<String> = [];
+	static var recentErrorLines:Array<String> = [];
+
+	/**
 	 * 会被记录进 `[cb]` 的**生命周期**回调白名单。
 	 *
 	 * 只记这几个, 不记 onEvent / onNoteHit / onKeyPress 之类高频回调 —— 每次 write 都是一次
@@ -129,6 +143,9 @@ class ScriptLog
 	 */
 	public static function write(tag:String, message:String):Void
 	{
+		// Keep an in-memory copy for the crash report whether or not the on-disk log is
+		// enabled or writable.
+		remember(tag, message);
 		#if sys
 		if (broken) return;
 		if (!enabled) return;
@@ -155,4 +172,44 @@ class ScriptLog
 
 	/** 已写入的行数 (调试用)。 */
 	public static function lineCount():Int return written;
+
+	/** Number of script diagnostic lines currently kept in memory (used in the crash report header). */
+	public static function memoryCount():Int return recentLines.length;
+
+	/**
+	 * Most recent `max` script diagnostic lines (oldest first), each already prefixed with its
+	 * `[tag]`. Used by the crash report; does not touch the disk and never throws.
+	 */
+	public static function recentTail(max:Int = 120):Array<String>
+	{
+		if (max <= 0 || recentLines.length == 0) return [];
+		var start:Int = recentLines.length - max;
+		if (start < 0) start = 0;
+		return recentLines.slice(start);
+	}
+
+	/** Most recent `max` script error lines (oldest first). Used by the crash report. */
+	public static function recentErrors(max:Int = 40):Array<String>
+	{
+		if (max <= 0 || recentErrorLines.length == 0) return [];
+		var start:Int = recentErrorLines.length - max;
+		if (start < 0) start = 0;
+		return recentErrorLines.slice(start);
+	}
+
+	/** In-memory ring buffer: store one line and collect script error lines separately. */
+	static function remember(tag:String, message:String):Void
+	{
+		var line:String = '[' + (tag == null ? '' : tag) + '] ' + (message == null ? 'null' : message);
+		recentLines.push(line);
+		while (recentLines.length > recentCap) recentLines.shift();
+		// 'error' = Lua/HScript callback error; 'load' containing 'LUA FAILED' = script load failure.
+		var isError:Bool = tag == 'error'
+			|| (tag == 'load' && message != null && message.indexOf('FAILED') >= 0);
+		if (isError)
+		{
+			recentErrorLines.push(line);
+			while (recentErrorLines.length > recentErrorCap) recentErrorLines.shift();
+		}
+	}
 }

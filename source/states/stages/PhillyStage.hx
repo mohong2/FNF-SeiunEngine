@@ -12,6 +12,7 @@ import animateatlas.AtlasFrameMaker;
 import Conductor;
 import Paths;
 import Character;
+import Note.EventNote;
 
 /**
  * Philly stage (Week 3).
@@ -131,6 +132,41 @@ class PhillyStage extends StageBackdrop
 	}
 
 	// ---- Philly Glow event handler ----
+	/**
+	 * The 'Philly Glow' stage objects (dark overlay / window / gradient / particles) belong to
+	 * the Philly stage only.
+	 *
+	 * 0.6.3 created them in PlayState.eventPushed for any stage as soon as a chart contained a
+	 * 'Philly Glow' event. A custom stage does not define phillyWindow / phillyStreet, so
+	 * phillyWindow.x threw a null reference. 1.0.4 puts this creation in the Philly stage class;
+	 * this restores that structure and PlayState.eventPushed delegates to the stage, so other
+	 * stages no longer get any engine objects for the event.
+	 */
+	override public function eventPushed(event:EventNote):Void
+	{
+		if (event == null || event.event != 'Philly Glow') return;
+
+		playState.blammedLightsBlack = new FlxSprite(FlxG.width * -0.5, FlxG.height * -0.5).makeGraphic(Std.int(FlxG.width * 2), Std.int(FlxG.height * 2), FlxColor.BLACK);
+		playState.blammedLightsBlack.visible = false;
+		insert(playState.members.indexOf(playState.phillyStreet), playState.blammedLightsBlack);
+
+		playState.phillyWindowEvent = new BGSprite('philly/window', playState.phillyWindow.x, playState.phillyWindow.y, 0.3, 0.3);
+		playState.phillyWindowEvent.setGraphicSize(Std.int(playState.phillyWindowEvent.width * 0.85));
+		playState.phillyWindowEvent.updateHitbox();
+		playState.phillyWindowEvent.visible = false;
+		insert(playState.members.indexOf(playState.blammedLightsBlack) + 1, playState.phillyWindowEvent);
+
+		playState.phillyGlowGradient = new PhillyGlow.PhillyGlowGradient(-400, 225);
+		playState.phillyGlowGradient.visible = false;
+		insert(playState.members.indexOf(playState.blammedLightsBlack) + 1, playState.phillyGlowGradient);
+		if (!ClientPrefs.data.flashing) playState.phillyGlowGradient.intendedAlpha = 0.7;
+
+		precache('philly/particle', 'image');
+		playState.phillyGlowParticles = new FlxTypedGroup<PhillyGlow.PhillyGlowParticle>();
+		playState.phillyGlowParticles.visible = false;
+		insert(playState.members.indexOf(playState.phillyGlowGradient) + 1, playState.phillyGlowParticles);
+	}
+
 	override public function eventTrigger(eventName:String, value1:String, value2:String):Bool
 	{
 		if (eventName != 'Philly Glow') return false;

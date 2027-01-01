@@ -15,6 +15,7 @@ import flixel.math.FlxPoint;
 import flixel.math.FlxMath;
 import flixel.system.FlxSound;
 import flixel.text.FlxText;
+import Note.EventNote;
 import states.PlayState;
 
 /**
@@ -46,6 +47,19 @@ class StageBackdrop
 
 	/** Create background sprites and add them to the PlayState. */
 	public function create():Void {}
+
+	/**
+	 * One-time preparation for chart events during loading (Psych 1.0.4's
+	 * BaseStage.eventPushed).
+	 *
+	 * Objects used by stage-specific events may only be created by the stage that owns them.
+	 * 0.6.3 created the 'Philly Glow' / 'Dadbattle Spotlight' objects in
+	 * PlayState.eventPushed, while custom stages (e.g. 0.7.3-style Lua stages) never define
+	 * phillyWindow / dadbattleSmokes, so any chart containing those events crashed on load.
+	 * The default empty implementation means "this stage has no objects for this event";
+	 * elsewhere the event simply has no engine-side effect, matching 1.0.4.
+	 */
+	public function eventPushed(event:EventNote):Void {}
 
 	/** Per-frame update (called from PlayState.update). */
 	public function update(elapsed:Float):Void {}

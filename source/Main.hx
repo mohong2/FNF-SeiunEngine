@@ -1222,6 +1222,25 @@ class Main extends Sprite
 		if (message == null || message.length == 0) message = '(empty exception)';
 		if (stackLines == null || stackLines.length == 0) stackLines = collectCrashStack();
 
+		// PlayState.create() records the original exception before it rethrows (Haxe's
+		// `throw e` rewrites the exception stack to the rethrow site). When present, put the
+		// original stack first so the top of the crash report points at the frame that actually
+		// failed instead of only states.PlayState.create(). take() clears the record, so later
+		// unrelated crashes are unaffected.
+		try
+		{
+			var ctx = backend.CrashContext.take();
+			if (ctx != null && ctx.stack != null && ctx.stack.length > 0)
+			{
+				var original:String = 'Original exception (captured before rethrow at ' + (ctx.origin != null ? ctx.origin : '?') + '):\n'
+					+ (ctx.error != null ? ctx.error : message) + '\n'
+					+ StringTools.trim(ctx.stack) + '\n'
+					+ 'Rethrow location:\n';
+				stackLines = original + (stackLines == null ? '' : stackLines);
+			}
+		}
+		catch (x:Dynamic) {}
+
 		var path:String = crashReportPath();
 
 		#if js

@@ -1377,8 +1377,10 @@ class PlayState extends MusicBeatState
 		#end
 
 		// ---- GLOBAL SCRIPTS (single pass over folders for both Lua & HScript) ----
-		// 0.6.3/0.7.3 keep the legacy order: loaded before the characters;
-		// 1.0.4 defers them until after the characters and chart exist, so 104-style scripts can access dad/boyfriend/notes at the top level.
+		// 0.6.3/0.7.3 load global/stage scripts before the characters, as those versions do.
+		// 1.0.4 loads them after the characters exist but before generateSong(), so scripts
+		// can access dad/boyfriend at the top level and still receive onEventPushed for the
+		// chart events that generateSong() creates.
 		if (!CompatEngine.is104())
 			loadGlobalAndStageScripts();
 
@@ -1625,15 +1627,16 @@ class PlayState extends MusicBeatState
 
 		addAndroidControls(false, true);
 
+		// 1.0.4: load global/stage scripts after the characters exist and before generateSong()
+		// creates the chart events and fires onEventPushed, matching the upstream order.
+		if (CompatEngine.is104())
+			loadGlobalAndStageScripts();
+
 		generateSong(SONG.song);
 
 		// Do not add a Gc.run()/compact() here: hxcpp only returns block groups when
 		// HXCPP_GC_MOVING is on (it is not), and create() holds live state reachable only from
 		// native code, so a major collect here can sweep it and leave a dangling pointer.
-
-		// 1.0.4: global/stage scripts are loaded after the characters and chart are generated
-		if (CompatEngine.is104())
-			loadGlobalAndStageScripts();
 
 		if (CompatEngine.isModern()) {
 			noteGroup.add(grpNoteSplashes);
@@ -2388,8 +2391,13 @@ class PlayState extends MusicBeatState
 		CustomFadeTransition.nextCamera = camOther;
 		} catch (e:Dynamic) {
 			backend.gfx.GfxCompress.loadPhase = false;
+			var originalStack:String = '';
+			try { originalStack = haxe.CallStack.toString(haxe.CallStack.exceptionStack()); } catch (x:Dynamic) {}
 			backend.ScriptLog.write('state', 'create() THREW: ' + Std.string(e));
-			backend.ScriptLog.write('state', 'stack: ' + haxe.CallStack.toString(haxe.CallStack.exceptionStack()));
+			backend.ScriptLog.write('state', 'stack: ' + originalStack);
+			// Rethrowing rewrites the exception stack to the `throw e` below. Keep the original
+			// exception and stack for the crash report first.
+			backend.CrashContext.recordRethrow(e, originalStack, 'states.PlayState.create');
 			throw e;
 		}
 	}
@@ -5339,6 +5347,7 @@ class PlayState extends MusicBeatState
 	}
 
 	function eventPushed(event:EventNote) {
+		// Only 'Change Character' has to be handled for every event (1.0.4's eventPushedUnique).
 		switch(event.event) {
 			case 'Change Character':
 				var charType:Int = 0;
@@ -5354,66 +5363,17 @@ class PlayState extends MusicBeatState
 
 				var newCharacter:String = event.value2;
 				addCharacterToList(newCharacter, charType);
-
-			case 'Dadbattle Spotlight':
-				dadbattleBlack = new BGSprite(null, -800, -400, 0, 0);
-				dadbattleBlack.makeGraphic(Std.int(FlxG.width * 2), Std.int(FlxG.height * 2), FlxColor.BLACK);
-				dadbattleBlack.alpha = 0.25;
-				dadbattleBlack.visible = false;
-				add(dadbattleBlack);
-
-				dadbattleLight = new BGSprite('spotlight', 400, -400);
-				dadbattleLight.alpha = 0.375;
-				dadbattleLight.blend = ADD;
-				dadbattleLight.visible = false;
-
-				dadbattleSmokes.alpha = 0.7;
-				dadbattleSmokes.blend = ADD;
-				dadbattleSmokes.visible = false;
-				add(dadbattleLight);
-				add(dadbattleSmokes);
-
-				var offsetX = 200;
-				var smoke:BGSprite = new BGSprite('smoke', -1550 + offsetX, 660 + FlxG.random.float(-20, 20), 1.2, 1.05);
-				smoke.setGraphicSize(Std.int(smoke.width * FlxG.random.float(1.1, 1.22)));
-				smoke.updateHitbox();
-				smoke.velocity.x = FlxG.random.float(15, 22);
-				smoke.active = true;
-				dadbattleSmokes.add(smoke);
-				var smoke:BGSprite = new BGSprite('smoke', 1550 + offsetX, 660 + FlxG.random.float(-20, 20), 1.2, 1.05);
-				smoke.setGraphicSize(Std.int(smoke.width * FlxG.random.float(1.1, 1.22)));
-				smoke.updateHitbox();
-				smoke.velocity.x = FlxG.random.float(-15, -22);
-				smoke.active = true;
-				smoke.flipX = true;
-				dadbattleSmokes.add(smoke);
-
-
-			case 'Philly Glow':
-				blammedLightsBlack = new FlxSprite(FlxG.width * -0.5, FlxG.height * -0.5).makeGraphic(Std.int(FlxG.width * 2), Std.int(FlxG.height * 2), FlxColor.BLACK);
-				blammedLightsBlack.visible = false;
-				insert(members.indexOf(phillyStreet), blammedLightsBlack);
-
-				phillyWindowEvent = new BGSprite('philly/window', phillyWindow.x, phillyWindow.y, 0.3, 0.3);
-				phillyWindowEvent.setGraphicSize(Std.int(phillyWindowEvent.width * 0.85));
-				phillyWindowEvent.updateHitbox();
-				phillyWindowEvent.visible = false;
-				insert(members.indexOf(blammedLightsBlack) + 1, phillyWindowEvent);
-
-
-				phillyGlowGradient = new PhillyGlow.PhillyGlowGradient(-400, 225); //This shit was refusing to properly load FlxGradient so fuck it
-				phillyGlowGradient.visible = false;
-				insert(members.indexOf(blammedLightsBlack) + 1, phillyGlowGradient);
-				if(!ClientPrefs.data.flashing) phillyGlowGradient.intendedAlpha = 0.7;
-
-				precacheList.set('philly/particle', 'image'); //precache particle image
-				phillyGlowParticles = new FlxTypedGroup<PhillyGlow.PhillyGlowParticle>();
-				phillyGlowParticles.visible = false;
-				insert(members.indexOf(phillyGlowGradient) + 1, phillyGlowParticles);
 		}
 
+		// Sprites for stage-specific events ('Philly Glow' / 'Dadbattle Spotlight') are created by
+		// the stage that owns them (1.0.4 dispatches through BaseStage.eventPushed). 0.6.3 created
+		// these objects here, so a custom stage that never defines phillyWindow / dadbattleSmokes
+		// crashed with a null reference as soon as a chart contained one of these events.
+		// Prepare each event name once (1.0.4's eventsPushed semantics); eventPushedMap is also
+		// what custom_events scripts are loaded from below.
 		if(!eventPushedMap.exists(event.event)) {
 			eventPushedMap.set(event.event, true);
+			if (stageBackdrop != null) stageBackdrop.eventPushed(event);
 		}
 	}
 
@@ -6811,38 +6771,10 @@ class PlayState extends MusicBeatState
 	public function triggerEventNote(eventName:String, value1:String, value2:String, ?strumTime:Float = 0) {
 		switch(eventName) {
 			case 'Dadbattle Spotlight':
-				var val:Null<Int> = Std.parseInt(value1);
-				if(val == null) val = 0;
-
-				switch(Std.parseInt(value1))
-				{
-					case 1, 2, 3: //enable and target dad
-						if(val == 1) //enable
-						{
-							dadbattleBlack.visible = true;
-							dadbattleLight.visible = true;
-							dadbattleSmokes.visible = true;
-							defaultCamZoom += 0.12;
-						}
-
-						var who:Character = dad;
-						if(val > 2) who = boyfriend;
-						//2 only targets dad
-						dadbattleLight.alpha = 0;
-						new FlxTimer().start(0.12, function(tmr:FlxTimer) {
-							dadbattleLight.alpha = 0.375;
-						});
-						dadbattleLight.setPosition(who.getGraphicMidpoint().x - dadbattleLight.width / 2, who.y + who.height - dadbattleLight.height + 50);
-
-					default:
-						dadbattleBlack.visible = false;
-						dadbattleLight.visible = false;
-						defaultCamZoom -= 0.12;
-						FlxTween.tween(dadbattleSmokes, {alpha: 0}, 1, {onComplete: function(twn:FlxTween)
-						{
-							dadbattleSmokes.visible = false;
-						}});
-				}
+				// Only the stage that owns these sprites (BaseStage = Week 1) handles this event.
+				// Other stages have no engine-side effect, matching 1.0.4, and no longer crash on
+				// null dadbattleBlack / dadbattleSmokes.
+				if (stageBackdrop != null) stageBackdrop.eventTrigger(eventName, value1, value2);
 
 			case 'Hey!':
 				var value:Int = 2;
