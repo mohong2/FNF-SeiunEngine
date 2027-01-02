@@ -224,11 +224,13 @@
 	<config:android permission="android.permission.SYSTEM_ALERT_WINDOW" if="android"/>
 	<config:android extension="org.haxe.extension.SeiunOverlay" if="android"/>
 
-	<!-- SDL3 needs compileSdk 33 or newer, which needs AGP 7.4 and gradle 7.5. -->
-	<config:android gradle-version="7.5"/>
-	<config:android target-sdk-version="28" />
-	<config:android gradle-plugin="7.4.2" />
-	<config:android build-tools-version="34.0.0" />
+	<!-- SDL3 needs compileSdk 33 or newer. Target 36 / AGP 8.9.1 / Gradle 8.11.1
+	     are what Android 16 (API 36) compliance asks for; AGP 8 also requires a
+	     namespace in every library module. -->
+	<config:android gradle-version="8.11.1"/>
+	<config:android target-sdk-version="36" />
+	<config:android gradle-plugin="8.9.1" />
+	<config:android build-tools-version="36.0.0" />
 
 	<certificate path="key.keystore" password="mohong" alias="SeiunEngine" alias-password="mohong" if="android" unless="debug" />
 
