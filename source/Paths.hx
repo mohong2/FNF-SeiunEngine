@@ -723,6 +723,22 @@ class Paths
 
 
 	/**
+	 * 0.7.3/1.0.4 的 objects.Bar 用中间透明镂空的边框贴图 (bg 最后添加, 盖在填充条上);
+	 * 0.6.3 的 FlxBar 用实心底图, 两者字节不同, 所以两套文件共存: 0.7.3/1.0.4 版放在
+	 * assets/shared/images/_modern/ 下。模组自己的 images/healthBar(.png) 覆盖仍然优先。
+	 */
+	public static function hudBarImageKey(key:String):String
+	{
+		if (!CompatEngine.isModern() || (key != 'healthBar' && key != 'timeBar'))
+			return key;
+		#if (MODS_ALLOWED && sys)
+		if (FileSystem.exists(modsImages(key)))
+			return key;
+		#end
+		return '_modern/' + key;
+	}
+
+	/**
 	 * Resolve an image key to the file the runtime would decode, without loading
 	 * it. The prefetcher uses this to tell an image literal from a sound name,
 	 * and to read the PNG header for its pixel budget.

@@ -9,9 +9,18 @@ class Bar extends FlxSpriteGroup
 	public var bg:FlxSprite;
 	public var valueFunction:Void->Float = null;
 	public var percent(default, set):Float = 0;
+	/** Rendered fill percentage; eases toward `percent` while visualSmooth is on. Scripts read `percent`. */
+	public var visualPercent(default, null):Float = 0;
+	/** Visual-only smoothing (same idea as FlxBar.visualSmooth): off by default so time bars stay exact. */
+	public var visualSmooth:Bool = false;
+	public var visualSmoothSpeed:Float = 8;
 	public var bounds:Dynamic = {min: 0, max: 1};
 	public var leftToRight(default, set):Bool = true;
+	/** Upstream-exact fill boundary (from `percent`), for scripts that compute positions from it. */
 	public var barCenter(default, null):Float = 0;
+	/** Smoothed boundary matching what is actually drawn; used to place the health icons. */
+	public var visualBarCenter(default, null):Float = 0;
+	var _visualInit:Bool = false;
 
 	// you might need to change this if you want to use a custom bar
 	public var barWidth(default, set):Int = 1;
@@ -25,7 +34,9 @@ class Bar extends FlxSpriteGroup
 		this.valueFunction = valueFunction;
 		setBounds(boundX, boundY);
 		
-		bg = new FlxSprite().loadGraphic(Paths.image(image));
+		// 0.7.3/1.0.4: bg (transparent-window frame) is drawn OVER the bars, so pick the
+		// framed healthBar/timeBar asset unless a mod overrides the image itself.
+		bg = new FlxSprite().loadGraphic(Paths.image(Paths.hudBarImageKey(image)));
 		bg.antialiasing = ClientPrefs.data.globalAntialiasing;
 		barWidth = Std.int(bg.width - 6);
 		barHeight = Std.int(bg.height - 6);
@@ -38,9 +49,10 @@ class Bar extends FlxSpriteGroup
 		rightBar.color = FlxColor.BLACK;
 		rightBar.antialiasing = ClientPrefs.data.globalAntialiasing;
 
-		add(bg);
+		// Upstream order: the frame image is added last so it renders on top of the fill bars.
 		add(leftBar);
 		add(rightBar);
+		add(bg);
 		regenerateClips();
 	}
 
@@ -58,6 +70,23 @@ class Bar extends FlxSpriteGroup
 			percent = (value != null ? value : 0);
 		}
 		else percent = 0;
+
+		if (visualSmooth)
+		{
+			if (!_visualInit)
+			{
+				_visualInit = true;
+				visualPercent = percent;
+				updateBar();
+			}
+			else if (visualPercent != percent)
+			{
+				visualPercent += (percent - visualPercent) * (1 - Math.exp(-elapsed * visualSmoothSpeed));
+				if (Math.abs(percent - visualPercent) < 0.02) visualPercent = percent;
+				updateBar();
+			}
+		}
+		else visualPercent = percent;
 		super.update(elapsed);
 	}
 	
@@ -82,9 +111,16 @@ class Bar extends FlxSpriteGroup
 		leftBar.setPosition(bg.x, bg.y);
 		rightBar.setPosition(bg.x, bg.y);
 
-		var leftSize:Float = 0;
-		if(leftToRight) leftSize = FlxMath.lerp(0, barWidth, percent / 100);
-		else leftSize = FlxMath.lerp(0, barWidth, 1 - percent / 100);
+		var exactSize:Float = 0;
+		if(leftToRight) exactSize = FlxMath.lerp(0, barWidth, percent / 100);
+		else exactSize = FlxMath.lerp(0, barWidth, 1 - percent / 100);
+
+		var leftSize:Float = exactSize;
+		if (visualSmooth)
+		{
+			if(leftToRight) leftSize = FlxMath.lerp(0, barWidth, visualPercent / 100);
+			else leftSize = FlxMath.lerp(0, barWidth, 1 - visualPercent / 100);
+		}
 
 		leftBar.clipRect.width = leftSize;
 		leftBar.clipRect.height = barHeight;
@@ -96,7 +132,8 @@ class Bar extends FlxSpriteGroup
 		rightBar.clipRect.x = barOffset.x + leftSize;
 		rightBar.clipRect.y = barOffset.y;
 
-		barCenter = leftBar.x + leftSize + barOffset.x;
+		barCenter = leftBar.x + exactSize + barOffset.x;
+		visualBarCenter = leftBar.x + leftSize + barOffset.x;
 
 		// flixel is retarded
 		leftBar.clipRect = leftBar.clipRect;

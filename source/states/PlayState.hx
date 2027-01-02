@@ -1425,7 +1425,8 @@ class PlayState extends MusicBeatState
 			startCharacterPos(gf);
 			gf.scrollFactor.set(0.95, 0.95);
 			gfGroup.add(gf);
-			startCharacterLua(gf.curCharacter);
+			// 1.0.4: character scripts load after global/stage scripts (see the group setup below).
+			if (!CompatEngine.is104()) startCharacterLua(gf.curCharacter);
 
 			if(gfVersion == 'pico-speaker')
 			{
@@ -1452,12 +1453,12 @@ class PlayState extends MusicBeatState
 		dad = new Character(0, 0, SONG.player2);
 		startCharacterPos(dad, true);
 		dadGroup.add(dad);
-		startCharacterLua(dad.curCharacter);
+		if (!CompatEngine.is104()) startCharacterLua(dad.curCharacter);
 
 		boyfriend = new Boyfriend(0, 0, SONG.player1);
 		startCharacterPos(boyfriend);
 		boyfriendGroup.add(boyfriend);
-		startCharacterLua(boyfriend.curCharacter);
+		if (!CompatEngine.is104()) startCharacterLua(boyfriend.curCharacter);
 
 		#if ONLINE_ALLOWED
 		if (online.GameClient.isConnected())
@@ -1514,13 +1515,43 @@ class PlayState extends MusicBeatState
 		doof.finishThing = startCountdown;
 		doof.nextDialogueThing = startNextDialogue;
 		doof.skipDialogueThing = skipDialogue;
+		// 1.0.4 create order: global scripts -> stage scripts -> character scripts -> add the
+		// HUD/note groups. Running the scripts BEFORE these groups exist is what makes
+		// addLuaSprite(tag, true) sprites created in onCreate() sit below the HUD and notes,
+		// exactly like upstream (0.7.3 already loads global/stage scripts before the characters
+		// at the top of create()). 0.6.3/0.7.3 keep their existing order.
+		if (CompatEngine.is104())
+		{
+			// Upstream 1.0.4 initialises these strum groups as field initialisers, so they
+			// exist (empty) while scripts run; create them here before the scripts do.
+			if (strumLineNotes == null) strumLineNotes = new FlxTypedGroup<StrumNote>();
+			if (opponentStrums == null) opponentStrums = new FlxTypedGroup<StrumNote>();
+			if (playerStrums == null) playerStrums = new FlxTypedGroup<StrumNote>();
+
+			loadGlobalAndStageScripts();
+			if (gf != null) startCharacterLua(gf.curCharacter);
+			startCharacterLua(dad.curCharacter);
+			startCharacterLua(boyfriend.curCharacter);
+		}
 		if (CompatEngine.isModern()) {
 			comboGroup = new FlxSpriteGroup();
 			add(comboGroup);
-			noteGroup = new FlxTypedGroup<FlxBasic>();
-			add(noteGroup);
-			uiGroup = new FlxSpriteGroup();
-			add(uiGroup);
+			if (CompatEngine.is104())
+			{
+				// 1.0.4: add(comboGroup); add(uiGroup); add(noteGroup);
+				// (notes render above the HUD; 0.7.3 adds noteGroup before uiGroup)
+				uiGroup = new FlxSpriteGroup();
+				add(uiGroup);
+				noteGroup = new FlxTypedGroup<FlxBasic>();
+				add(noteGroup);
+			}
+			else
+			{
+				noteGroup = new FlxTypedGroup<FlxBasic>();
+				add(noteGroup);
+				uiGroup = new FlxSpriteGroup();
+				add(uiGroup);
+			}
 		}
 
 		Conductor.songPosition = -5000;
@@ -1587,7 +1618,7 @@ class PlayState extends MusicBeatState
 			timeBarBG.sprTracker = timeBar;
 		}
 
-		strumLineNotes = new FlxTypedGroup<StrumNote>();
+		if (strumLineNotes == null) strumLineNotes = new FlxTypedGroup<StrumNote>();
 		if (CompatEngine.isModern()) {
 			noteGroup.add(strumLineNotes);
 		} else {
@@ -1608,8 +1639,8 @@ class PlayState extends MusicBeatState
 		// instead of stalling on the first key press.
 		splash.alpha = 0.000001;
 
-		opponentStrums = new FlxTypedGroup<StrumNote>();
-		playerStrums = new FlxTypedGroup<StrumNote>();
+		if (opponentStrums == null) opponentStrums = new FlxTypedGroup<StrumNote>();
+		if (playerStrums == null) playerStrums = new FlxTypedGroup<StrumNote>();
 
 		// Rating popup pool: preallocated sprites replace the frequent new/destroy inside popUpScore
 		ratingPopup = new RatingPopup();
@@ -1636,11 +1667,6 @@ class PlayState extends MusicBeatState
 		}
 
 		addAndroidControls(false, true);
-
-		// 1.0.4: load global/stage scripts after the characters exist and before generateSong()
-		// creates the chart events and fires onEventPushed, matching the upstream order.
-		if (CompatEngine.is104())
-			loadGlobalAndStageScripts();
 
 		generateSong(SONG.song);
 
@@ -1691,12 +1717,15 @@ class PlayState extends MusicBeatState
 		// Compatibility mode uses the 0.7.3 Bar class; otherwise the stock FlxBar
 		if (CompatEngine.isModern()) {
 			var barY:Float = FlxG.height * (!ClientPrefs.data.downScroll ? 0.89 : 0.11);
-			var compatBar:objects.Bar = new objects.Bar(0, barY, 'healthBar', function() return displayHealth, 0, 2);
+			// 0.7.3/1.0.4 read `health` directly (percent stays exact like set_health);
+			// visualSmooth only eases what is drawn.
+			var compatBar:objects.Bar = new objects.Bar(0, barY, 'healthBar', function() return health, 0, 2);
 			compatBar.scrollFactor.set();
 			compatBar.screenCenter(X);
 			compatBar.visible = !ClientPrefs.data.hideHud;
 			compatBar.alpha = ClientPrefs.data.healthBarAlpha;
 			compatBar.leftToRight = false;
+			compatBar.visualSmooth = true;
 			healthBar = compatBar;
 			healthBarBG = null;
 		} else {
@@ -1710,8 +1739,12 @@ class PlayState extends MusicBeatState
 			add(healthBarBG);
 			if(ClientPrefs.data.downScroll) healthBarBG.y = 0.11 * FlxG.height;
 
-			healthBar = new FlxBar(healthBarBG.x + 4, healthBarBG.y + 4, RIGHT_TO_LEFT, Std.int(healthBarBG.width - 8), Std.int(healthBarBG.height - 8), this,
-				'displayHealth', 0, 2);
+			// Track `health` (exact for scripts: healthBar.value/percent stay upstream-accurate);
+			// visualSmooth only eases the rendered fill.
+			var hpFlxBar:FlxBar = new FlxBar(healthBarBG.x + 4, healthBarBG.y + 4, RIGHT_TO_LEFT, Std.int(healthBarBG.width - 8), Std.int(healthBarBG.height - 8), this,
+				'health', 0, 2);
+			hpFlxBar.visualSmooth = true;
+			healthBar = hpFlxBar;
 			healthBar.scrollFactor.set();
 			healthBar.visible = !ClientPrefs.data.hideHud;
 			healthBar.alpha = ClientPrefs.data.healthBarAlpha;
@@ -2496,8 +2529,19 @@ class PlayState extends MusicBeatState
 
 	public dynamic function updateIconsPosition(elapsed:Float)
 	{
-		// Smoothly move icons towards target positions computed from the healthbar's displayed percent
 		var iconOffset:Int = 26;
+		// 0.7.3/1.0.4: place icons from the bar's eased visual boundary (visualBarCenter follows
+		// `leftToRight` and eases toward the exact `barCenter`, which stays upstream-exact for
+		// scripts). Positions are re-set deterministically every frame, so scripts that swap
+		// iconP1/iconP2 after onUpdatePost (e.g. reversed health bars) still work.
+		if (CompatEngine.isModern() && Std.isOfType(healthBar, objects.Bar) && iconP1 != null && iconP2 != null)
+		{
+			var bar:objects.Bar = cast healthBar;
+			iconP1.x = bar.visualBarCenter + (150 * iconP1.scale.x - 150) / 2 - iconOffset;
+			iconP2.x = bar.visualBarCenter - (150 * iconP2.scale.x) / 2 - iconOffset * 2;
+			return;
+		}
+		// 0.6.3: smoothly move icons towards target positions computed from the healthbar's displayed percent
 		var barWidth:Float = _healthBarWidth;
 		var barPercent:Float = _healthBarPercent;
 		var targetBase:Float = healthBar.x + (barWidth * (FlxMath.remapToRange(barPercent, 0, 100, 100, 0) * 0.01));
@@ -6235,11 +6279,27 @@ class PlayState extends MusicBeatState
 		}
 
 		updateIconsScale(elapsed);
-		// Smoothly interpolate displayed health towards actual health for a smooth bar transition
-		var smoothSpeed:Float = 8; // tweakable smoothing speed
-		displayHealth += (health - displayHealth) * Math.min(1, elapsed * smoothSpeed);
-		healthBar.updateBar();
-		// Update icon positions smoothly
+		// All three modes keep `health` / `healthBar.percent` / `healthBar.value` exact for scripts.
+		// The fluid animation is purely visual: Bar/FlxBar ease the drawn fill (visualSmooth) and
+		// updateIconsPosition follows that eased boundary.
+		displayHealth = health;
+		if (CompatEngine.isModern())
+		{
+			// 0.7.3/1.0.4: set_health syncs percent + icons immediately; mirror that so scripts'
+			// setProperty('health', ...) shows up in the same frame.
+			if (Std.isOfType(healthBar, objects.Bar))
+			{
+				var compatBar:objects.Bar = cast healthBar;
+				var newPercent:Null<Float> = FlxMath.remapToRange(FlxMath.bound(compatBar.valueFunction(), compatBar.bounds.min, compatBar.bounds.max), compatBar.bounds.min, compatBar.bounds.max, 0, 100);
+				compatBar.percent = (newPercent != null ? newPercent : 0);
+			}
+			healthBar.updateBar();
+		}
+		else
+		{
+			healthBar.updateBar();
+		}
+		// Update icon positions (modern follows the eased visualBarCenter, 0.6.3 keeps its lerp)
 		updateIconsPosition(elapsed);
 
 		if (startingSong)
