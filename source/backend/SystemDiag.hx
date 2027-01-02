@@ -493,6 +493,7 @@ class SystemDiag
 			var gfxFlags:String = '';
 			try {
 				gfxFlags = ' | cpuRelease=' + Std.string(ClientPrefs.data.gfxCpuRelease)
+					+ ' payloadRelease=' + Std.string(ClientPrefs.data.gfxPayloadRelease)
 					+ ' lowQuality=' + Std.string(ClientPrefs.data.lowQuality)
 					+ ' | ' + backend.gfx.GfxMemory.statsLine();
 			} catch (e:Dynamic) {}

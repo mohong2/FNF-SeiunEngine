@@ -48,6 +48,7 @@ private typedef CommitStats = {
 	var failed:Int;
 	var skipped:Int;
 	var bytes:Float;
+	var payloadBytes:Float;
 };
 
 class GfxMemory
@@ -106,6 +107,8 @@ class GfxMemory
 
 	public static var releasedCountTotal:Int = 0;
 	public static var releasedBytesTotal:Float = 0;
+	public static var payloadDroppedCountTotal:Int = 0;
+	public static var payloadDroppedBytesTotal:Float = 0;
 	public static var restoredCountTotal:Int = 0;
 	public static var restoredBytesTotal:Float = 0;
 	public static var restoreFailTotal:Int = 0;
@@ -150,6 +153,26 @@ class GfxMemory
 			#end
 		}
 		return commitEnabled;
+	}
+
+	/**
+	 * Whether the CPU copy of a block-compressed payload is released once the GPU
+	 * texture exists. Player switch: ClientPrefs.gfxPayloadRelease; FNF_GFX_PAYLOAD=0
+	 * is the bisect override for comparison runs.
+	 */
+	static var payloadChecked:Bool = false;
+	static var payloadEnvOn:Bool = true;
+
+	static function payloadReleaseOn():Bool
+	{
+		if (!payloadChecked)
+		{
+			payloadChecked = true;
+			#if sys
+			payloadEnvOn = Sys.getEnv('FNF_GFX_PAYLOAD') != '0';
+			#end
+		}
+		return payloadEnvOn && ClientPrefs.data.gfxPayloadRelease;
 	}
 
 	/** Largest rectangle texture the driver accepts, 0 when it cannot be queried. */
@@ -385,7 +408,7 @@ class GfxMemory
 		GfxCompress.flush();
 
 		var started:Float = Timer.stamp();
-		var stats:CommitStats = {uploaded: 0, dropped: 0, failed: 0, skipped: 0, bytes: 0};
+		var stats:CommitStats = {uploaded: 0, dropped: 0, failed: 0, skipped: 0, bytes: 0, payloadBytes: 0};
 		var seen:Map<FlxGraphic, Bool> = new Map();
 		@:privateAccess
 		for (key in FlxG.bitmap._cache.keys())
@@ -427,6 +450,7 @@ class GfxMemory
 			+ ' uploads=' + Std.string(stats.uploaded)
 			+ ' drops=' + Std.string(stats.dropped)
 			+ ' freedMB=' + mb(stats.bytes)
+			+ ' payloadFreedMB=' + mb(stats.payloadBytes)
 			+ ' failed=' + Std.string(stats.failed)
 			+ ' skipped=' + Std.string(stats.skipped)
 			+ ' ms=' + round1(elapsed)
@@ -454,7 +478,7 @@ class GfxMemory
 		if (ctx == null && !externalOn()) return;
 
 		var started:Float = Timer.stamp();
-		var stats:CommitStats = {uploaded: 0, dropped: 0, failed: 0, skipped: 0, bytes: 0};
+		var stats:CommitStats = {uploaded: 0, dropped: 0, failed: 0, skipped: 0, bytes: 0, payloadBytes: 0};
 		var seen:Map<FlxGraphic, Bool> = new Map();
 		var remove:Array<String> = [];
 		for (key in pending.keys())
@@ -480,6 +504,7 @@ class GfxMemory
 				+ ' uploads=' + Std.string(stats.uploaded)
 				+ ' drops=' + Std.string(stats.dropped)
 				+ ' freedMB=' + mb(stats.bytes)
+				+ ' payloadFreedMB=' + mb(stats.payloadBytes)
 				+ ' failed=' + Std.string(stats.failed)
 				+ ' ms=' + round1(elapsed)
 				+ ' cpuResidentMB=' + mb(residentBytes());
@@ -526,7 +551,7 @@ class GfxMemory
 			return COMMIT_RETRY;
 		}
 
-		if (drop(bmp))
+		if (drop(bmp, stats))
 		{
 			stats.dropped++;
 			stats.bytes += bmp.width * bmp.height * 4;
@@ -614,12 +639,12 @@ class GfxMemory
 	}
 
 
-	static function drop(bmp:BitmapData):Bool
+	static function drop(bmp:BitmapData, ?stats:CommitStats):Bool
 	{
 		// The encoder is still reading these pixels on its own thread.
 		if (GfxCompress.isPending(bmp)) return false;
 		// A compressed bitmap keeps its block payload (w*h bytes) for restore, so
-		// only the RGBA pixels are actually released here.
+		// only the RGBA pixels are released here.
 		var bytes:Float = bmp.width * bmp.height * 4;
 		// A renderer with its own texture table releases the pixels while it
 		// uploads; dropCPU() would ask for a GL texture that does not exist.
@@ -627,6 +652,20 @@ class GfxMemory
 		if (!released) return false;
 		releasedCountTotal++;
 		releasedBytesTotal += bytes;
+		// Optional second step: the texture is already on the GPU, so the CPU
+		// copy of the compressed blocks can go too. A later pixel read or a
+		// context loss then re-decodes the source image through the restore
+		// callback instead of holding a second copy of every compressed texture.
+		if (payloadReleaseOn() && bmp.compressedApplied)
+		{
+			var payloadBytes:Float = bmp.storedBytes;
+			if (bmp.dropCompressedPayload())
+			{
+				payloadDroppedCountTotal++;
+				payloadDroppedBytesTotal += payloadBytes;
+				if (stats != null) stats.payloadBytes += payloadBytes;
+			}
+		}
 		if (releasedCountTotal == 1)
 		{
 			TraceManager.info('trace.gfx.firstDrop',
@@ -740,7 +779,10 @@ class GfxMemory
 			if (entry.compressed)
 			{
 				compressedCount++;
-				if (entry.rgbaBytes > entry.bytes) compressedSaved += entry.rgbaBytes - entry.bytes;
+				// Compare against the GPU/compressed size, not the remaining CPU
+				// bytes: after a payload drop those bytes are 0 by design.
+				var reference:Float = entry.gpuBytes > 0 ? entry.gpuBytes : entry.bytes;
+				if (entry.rgbaBytes > reference) compressedSaved += entry.rgbaBytes - reference;
 			}
 		}
 
@@ -760,14 +802,16 @@ class GfxMemory
 		var top:Array<GfxStatEntry> = entries.copy();
 		top.sort(function(a:GfxStatEntry, b:GfxStatEntry):Int
 		{
-			if (a.bytes > b.bytes) return -1;
-			if (a.bytes < b.bytes) return 1;
+			var wa:Float = topWeight(a);
+			var wb:Float = topWeight(b);
+			if (wa > wb) return -1;
+			if (wa < wb) return 1;
 			return 0;
 		});
 		var topParts:Array<String> = [];
 		var limit:Int = Std.int(Math.min(10, top.length));
 		for (i in 0...limit)
-			topParts.push(top[i].key + ':' + mb(top[i].bytes));
+			topParts.push(top[i].key + ':' + mb(topWeight(top[i])));
 
 		var line:String = 'phase=' + phase + ' state=' + stateName
 			+ ' images=' + Std.string(entries.length)
@@ -800,6 +844,12 @@ class GfxMemory
 		if (Sys.getEnv('FNF_GFX_TRACE') == '1')
 			Sys.println('[GfxState] ' + line);
 		#end
+	}
+
+	/** Size shown in the state's top list: CPU copy or texture, whichever is larger. */
+	static inline function topWeight(e:GfxStatEntry):Float
+	{
+		return e.bytes > e.gpuBytes ? e.bytes : e.gpuBytes;
 	}
 
 	static function addEntry(key:String, graphic:FlxGraphic, ctx:Context3D, seen:Map<FlxGraphic, Bool>, entries:Array<GfxStatEntry>):Void
@@ -985,7 +1035,8 @@ class GfxMemory
 			+ ' (~' + mb(liveBytes()) + ' MB RAM->VRAM), resident=' + mb(residentBytes())
 			+ ' MB, committed=' + Std.string(committedCountTotal) + ' (~' + mb(committedBytesTotal) + ' MB in ' + round1(commitMsTotal) + ' ms)'
 			+ ', released=' + Std.string(releasedCountTotal)
-			+ ' (~' + mb(releasedBytesTotal) + ' MB total), restored=' + Std.string(restoredCountTotal)
+			+ ' (~' + mb(releasedBytesTotal) + ' MB total), payloadDropped=' + Std.string(payloadDroppedCountTotal)
+			+ ' (~' + mb(payloadDroppedBytesTotal) + ' MB), restored=' + Std.string(restoredCountTotal)
 			+ ', restoreFail=' + Std.string(restoreFailTotal) + ', pending=' + Std.string(pendingCount());
 	}
 

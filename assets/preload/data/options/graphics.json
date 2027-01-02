@@ -69,6 +69,15 @@
 		"defaultValue": true
 	},
 	{
+		"nameKey": "option.gfxPayloadRelease",
+		"defaultName": "Release Compressed Copy",
+		"descKey": "option.gfxPayloadRelease.desc",
+		"defaultDesc": "After a compressed texture is on the GPU, also releases the CPU copy of its compressed block data.\nSaves another quarter of the original image size of RAM on big textures;\na later pixel read or context loss re-decodes the source image instead. Rendering is unchanged.\nIf loading images stutters during gameplay, turn this option off.",
+		"variable": "gfxPayloadRelease",
+		"type": "bool",
+		"defaultValue": true
+	},
+	{
 		"nameKey": "option.gfxCompression",
 		"defaultName": "GPU Texture Compression",
 		"descKey": "option.gfxCompression.desc",

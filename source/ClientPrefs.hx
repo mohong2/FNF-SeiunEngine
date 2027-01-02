@@ -212,6 +212,14 @@ import sys.io.Process;
 	 */
 	public var gfxCpuRelease:Bool = true;
 	/**
+	 * Also release the CPU copy of a compressed texture's block payload (BC7/ASTC)
+	 * once the texture is on the GPU. Each compressed texture otherwise keeps a
+	 * second copy of its blocks in RAM (a quarter of the original RGBA size), which
+	 * on mods with huge sheets can still be hundreds of MB. A later pixel read or a
+	 * context loss re-decodes the source image instead; rendering is unchanged.
+	 */
+	public var gfxPayloadRelease:Bool = true;
+	/**
 	 * Player switch for load-time GPU texture compression (BC7 on desktop, ASTC 4x4 on
 	 * Android): every texture loaded before the countdown is uploaded as 4x4 blocks
 	 * instead of RGBA, which is a quarter of the VRAM at the same picture.

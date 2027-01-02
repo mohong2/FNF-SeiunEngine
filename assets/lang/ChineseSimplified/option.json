@@ -417,6 +417,8 @@
     "option.disableGC.desc": "游玩时禁用 hxcpp 垃圾回收，用内存换稳定帧时间，离开歌曲后自动恢复。请谨慎使用。",
     "option.gfxCpuRelease": "纹理内存释放",
     "option.gfxCpuRelease.desc": "大图（≥512×512）上传到显卡后释放其CPU像素副本，需要读像素时自动重新解码。\n渲染完全不变，也不会销毁图片或强制GC，各设备上都更稳定。",
+    "option.gfxPayloadRelease": "释放压缩副本",
+    "option.gfxPayloadRelease.desc": "压缩纹理上传到显卡后，同时释放其 CPU 侧的压缩数据副本。\n大图上还能再省下相当于原图四分之一的 RAM；\n之后读像素或上下文丢失时会重新解码原图，渲染完全不变。\n若游玩时出现加载图片卡顿，请关闭此选项。",
     "option.gfxCompression": "GPU 纹理压缩",
     "option.gfxCompression.desc": "加载时把纹理压成 BC7（桌面）或 ASTC 4x4（安卓），显存占用降到四分之一，\n不改动任何文件、也不影响游戏逻辑。\n关闭 = 走原本的 RGBA 路径（更占显存，其余没有区别）。",
     "option.gfxCompression.status.on": "当前格式：{fmt}",
