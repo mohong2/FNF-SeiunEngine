@@ -1390,7 +1390,7 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 				{
 					setSongPlaying(false);
 					stopGridNav();
-					loadSection(PlayState.SONG.notes.length - 1);
+					loadSection(lastReachableSection());
 					Conductor.songPosition = FlxG.sound.music.time = FlxG.sound.music.length - 1;
 				}
 				else if(#if (android || desktop) (virtualPad != null && virtualPad.buttonB.justPressed) || #end FlxG.keys.justPressed.R)
@@ -1462,7 +1462,10 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 
 			while(curSec > 0 && Conductor.songPosition < cachedSectionTimes[curSec])
 				loadSection(curSec - 1);
-			while(curSec < cachedSectionTimes.length - 1 && Conductor.songPosition >= cachedSectionTimes[curSec + 1])
+			// 播放位置最多推进到可到达的最后一节，不进入音频末尾之外的空白段
+			var reachLast:Int = lastReachableSection();
+			if(curSec > reachLast) loadSection(reachLast);
+			while(curSec < reachLast && Conductor.songPosition >= cachedSectionTimes[curSec + 1])
 				loadSection(curSec + 1);
 		}
 
@@ -2299,11 +2302,18 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 			panelLeft = Math.min(panelLeft, classicBox.x);
 		var minX:Float = 4;
 		var maxX:Float = Math.max(minX, FlxG.width - minimapWidth - 8);
-		var x:Float = gridRight + MINIMAP_GAP;
-		if(x + minimapWidth > panelLeft - 4)
+		var x:Float;
+		if(layoutId == ChartEditorLayout.CLASSIC)
 		{
-			var leftX:Float = gridBg.x - minimapWidth - MINIMAP_GAP;
-			x = (leftX >= minX) ? leftX : (panelLeft - minimapWidth - 4);
+			// 旧版排版网格左侧有 Section 标签和事件文字，鸟瞰图直接贴屏幕最左边缘，不再挡内容
+			x = minX;
+		}
+		else
+		{
+			x = gridRight + MINIMAP_GAP;
+			// 右侧放不下时同样退到屏幕最左边（不贴着网格左侧，避免盖住 Section 标签/事件文字）
+			if(x + minimapWidth > panelLeft - 4)
+				x = minX;
 		}
 		x = Math.round(FlxMath.bound(x, minX, maxX));
 		minimapBg.x = x;
@@ -2402,10 +2412,8 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 	function sectionAtMinimapTime(time:Float):Int
 	{
 		if(cachedSectionTimes == null || cachedSectionTimes.length < 1) return 0;
-		var maxSec:Int = cachedSectionTimes.length - 1;
-		if(PlayState.SONG != null && PlayState.SONG.notes != null)
-			maxSec = Std.int(Math.min(maxSec, PlayState.SONG.notes.length - 1));
-		maxSec = Std.int(Math.max(0, maxSec));
+		var maxSec:Int = lastReachableSection();
+		maxSec = Std.int(FlxMath.bound(maxSec, 0, cachedSectionTimes.length - 1));
 		var sec:Int = 0;
 		for(i in 0...cachedSectionTimes.length)
 		{
@@ -2418,6 +2426,7 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 	function jumpToSectionFromMinimap(sec:Int):Void
 	{
 		if(FlxG.sound.music == null || cachedSectionTimes == null || sec < 0 || sec >= cachedSectionTimes.length) return;
+		if(sec > lastReachableSection()) sec = lastReachableSection();
 		if(FlxG.sound.music.playing) setSongPlaying(false);
 		stopGridNav();
 		FlxTween.cancelTweensOf(FlxG.sound.music);
@@ -2465,7 +2474,7 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 		if(_minimapDirty || sig != _minimapSig) refreshMinimap();
 		if(cachedSectionTimes != null && cachedSectionTimes.length > 0 && PlayState.SONG != null && PlayState.SONG.notes != null)
 		{
-			var sec:Int = Std.int(FlxMath.bound(curSec, 0, Math.min(cachedSectionTimes.length - 1, PlayState.SONG.notes.length - 1)));
+			var sec:Int = Std.int(FlxMath.bound(curSec, 0, Math.min(cachedSectionTimes.length - 1, lastReachableSection())));
 			var startT:Float = cachedSectionTimes[sec];
 			var endT:Float = (sec + 1 < cachedSectionTimes.length) ? cachedSectionTimes[sec + 1] : minimapTotalTime;
 			var y0:Float = minimapBg.y + minimapTimeToLocalY(startT);
@@ -2512,7 +2521,16 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 			var txt:String = 'Section ' + sec;
 			if(label.text != txt) label.text = txt;
 			label.visible = true;
-			label.x = Math.round(gridBg.x - label.width - 10);
+			// 标签只有当真的会和鸟瞰图重叠时才让位（鸟瞰图贴屏幕最左边缘时标签保持在网格旁）；
+			// 左边实在没空间就贴到网格内侧。
+			var labelRight:Float = gridBg.x - 10;
+			var labelLeft:Float = labelRight - label.width;
+			if(minimapBg != null && minimapBg.x + minimapWidth <= gridBg.x - 2
+				&& minimapBg.x + minimapWidth > labelLeft - 4)
+				labelRight = Math.min(labelRight, minimapBg.x - 8);
+			var labelX:Float = Math.round(labelRight - label.width);
+			if(labelX < 4) labelX = Math.round(gridBg.x + 4);
+			label.x = labelX;
 			label.y = Math.round(g.y + 2);
 		}
 	}
@@ -2557,9 +2575,9 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 	{
 		if(delta == 0 || cachedSectionTimes == null || cachedSectionTimes.length < 1) return;
 
-		var last:Int = cachedSectionTimes.length - 1;
-		if(PlayState.SONG != null && PlayState.SONG.notes != null)
-			last = Std.int(Math.min(last, PlayState.SONG.notes.length - 1));
+		// 翻页只翻到可到达的最后一节，不再翻进音频末尾之外的空白段
+		var last:Int = lastReachableSection();
+		last = Std.int(Math.min(last, cachedSectionTimes.length - 1));
 		if(last < 0) return;
 
 		var base:Int = (_navActive && _navTargetSec >= 0) ? _navTargetSec : curSec;
@@ -3192,20 +3210,90 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 			{
 				case 0: visible = (curSec > 0 && showPreviousSection);
 				case 1: visible = true;
-				case 2: visible = (curSec < PlayState.SONG.notes.length - 1 && showNextSection);
+				case 2: visible = (curSec < lastReachableSection() && showNextSection);
 			}
+			// 末尾空段被音频末尾截断：完全超出的分段不画，跨界的只画到音频末尾
+			var shownEndStep:Int = Std.int(Math.min(meta.endStep, sectionDisplaySteps(sec)));
+			if(shownEndStep <= meta.startStep) visible = false;
 			seg.visible = visible;
 			seg.y = cachedSectionRow[sec] * GRID_SIZE * curZoom + meta.startStep * GRID_SIZE * curZoom;
-			seg.rows = (meta.endStep - meta.startStep) * curZoom;
+			seg.rows = Math.max(0, shownEndStep - meta.startStep) * curZoom;
 			seg.vortexLineEnabled = vortexEnabled;
 			seg.vortexLineSpace = GRID_SIZE * 4 * curZoom;
 		}
 	}
 
-	/** 多k: 某小节总高度 (Step 数 * 格高 * zoom)。 */
+	/** 音频实际长度 (ms)；音乐还没加载时返回 +∞，不做任何结尾裁剪。 */
+	function getMusicEndTime():Float
+	{
+		if(FlxG.sound.music != null && FlxG.sound.music.length > 0) return FlxG.sound.music.length;
+		return Math.POSITIVE_INFINITY;
+	}
+	
+	/** 该 section 从 fromTime 起是否还有 Note / 事件（用来判断超出音频的空白尾段能不能不显示）。 */
+	function sectionHasContentFrom(sec:Int, fromTime:Float):Bool
+	{
+		if(sec < 0 || cachedSectionTimes == null || sec >= cachedSectionTimes.length) return false;
+		var start:Float = Math.max(fromTime, cachedSectionTimes[sec]);
+		var end:Float = (sec + 1 < cachedSectionTimes.length) ? cachedSectionTimes[sec + 1] : Math.POSITIVE_INFINITY;
+		for(n in notes)
+			if(n != null && !n.isEvent && n.strumTime >= start && n.strumTime < end) return true;
+		for(e in events)
+			if(e != null && e.strumTime >= start && e.strumTime < end) return true;
+		return false;
+	}
+	
+	/**
+	 * 该 section 最远显示到哪个时间点。
+	 * 超过音频末尾的部分如果是空的（自动补齐的空白段 / 旧编辑器多存的一段），就不再画网格；
+	 * 音频末尾之后真有 Note / 事件时保留整段，方便继续编辑。
+	 */
+	function sectionDisplayEnd(sec:Int):Float
+	{
+		if(cachedSectionTimes == null || sec < 0 || sec >= cachedSectionTimes.length) return 0;
+		var start:Float = cachedSectionTimes[sec];
+		var end:Float = (sec + 1 < cachedSectionTimes.length) ? cachedSectionTimes[sec + 1] : start;
+		var musicEnd:Float = getMusicEndTime();
+		if(musicEnd == Math.POSITIVE_INFINITY || musicEnd >= end) return end;
+		if(sectionHasContentFrom(sec, musicEnd)) return end;
+		return Math.max(start, musicEnd);
+	}
+	
+	/** 该 section 网格实际要画的行数（末尾空段被音频末尾截断，不再出现播放不到的网格）。 */
+	function sectionDisplaySteps(sec:Int):Int
+	{
+		var steps:Int = sectionSteps(sec);
+		if(cachedSectionTimes == null || sec < 0 || sec >= cachedSectionTimes.length) return steps;
+		var start:Float = cachedSectionTimes[sec];
+		var end:Float = (sec + 1 < cachedSectionTimes.length) ? cachedSectionTimes[sec + 1] : start;
+		var shownEnd:Float = sectionDisplayEnd(sec);
+		if(shownEnd >= end) return steps;
+		if(cachedSectionCrochets == null || sec >= cachedSectionCrochets.length) return steps;
+		var stepMs:Float = cachedSectionCrochets[sec] / 4;
+		if(stepMs <= 0) return steps;
+		var shown:Int = Std.int(Math.ceil((shownEnd - start) / stepMs - 0.000001));
+		if(shown < 0) shown = 0;
+		if(shown > steps) shown = steps;
+		return shown;
+	}
+	
+	/** 最后一个可到达的 section：音频末尾之外且没有任何谱面内容的空白段不算。 */
+	function lastReachableSection():Int
+	{
+		if(PlayState.SONG == null || PlayState.SONG.notes == null || PlayState.SONG.notes.length < 1) return 0;
+		var last:Int = PlayState.SONG.notes.length - 1;
+		var musicEnd:Float = getMusicEndTime();
+		if(musicEnd == Math.POSITIVE_INFINITY || cachedSectionTimes == null) return last;
+		while(last > 0 && last < cachedSectionTimes.length
+			&& cachedSectionTimes[last] >= musicEnd && !sectionHasContentFrom(last, cachedSectionTimes[last]))
+			last--;
+		return last;
+	}
+	
+	/** 多k: 某小节总高度 (Step 数 * 格高 * zoom)，末尾空段按音频末尾截断。 */
 	function sectionHeightPx(sec:Int):Float
 	{
-		return sectionSteps(sec) * GRID_SIZE * curZoom;
+		return sectionDisplaySteps(sec) * GRID_SIZE * curZoom;
 	}
 
 	/** 多k: 某小节网格最大宽度 (取段内最大键数, 供鼠标点击边界使用)。 */
@@ -3414,7 +3502,7 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 		TraceManager.debug('trace.editor.songCompleted', 'song completed');
 		setSongPlaying(false);
 		Conductor.songPosition = FlxG.sound.music.time = vocals.time = opponentVocals.time = FlxG.sound.music.length - 1;
-		curSec = PlayState.SONG.notes.length - 1;
+		curSec = lastReachableSection();
 		forceDataUpdate = true;
 	}
 
@@ -4336,7 +4424,8 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 	function loadSection(?sec:Null<Int> = null)
 	{
 		if(sec != null) curSec = sec;
-		curSec = Std.int(FlxMath.bound(curSec, 0, Math.max(0, PlayState.SONG.notes.length-1)));
+		// 只允许停在可到达的 section：音频末尾之外的空段不再进入（不再出现播放不到的网格）
+		curSec = Std.int(FlxMath.bound(curSec, 0, Math.max(0, lastReachableSection())));
 		Conductor.bpm = cachedSectionBPMs[curSec];
 
 		// 多k: 切节后先按新的上/中/下三窗重建主网格与事件分段 (主网格列数随窗口小节变化)
@@ -4348,24 +4437,25 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 		{
 			prevGridBg.y = cachedSectionRow[curSec-1] * GRID_SIZE * curZoom;
 			// 多k: 主网格只画到小节内首个 Change Mania 事件为止, 之后由分段网格接管
-			prevGridBg.rows = mainGridRows(curSec - 1, curZoom);
+			prevGridBg.rows = Math.min(mainGridRows(curSec - 1, curZoom), sectionDisplaySteps(curSec - 1) * curZoom);
 			prevGridBg.visible = showPreviousSection;
 			hei += sectionHeightPx(curSec - 1);
 			eventLockOverlay.y = prevGridBg.y;
 		}
 		else prevGridBg.visible = false;
 
-		if(curSec < PlayState.SONG.notes.length - 1)
+		if(curSec < lastReachableSection())
 		{
 			nextGridBg.y = cachedSectionRow[curSec+1] * GRID_SIZE * curZoom;
-			nextGridBg.rows = mainGridRows(curSec + 1, curZoom);
+			// 跨过音频末尾的空白尾段只画到音频末尾，别画出后面播放不到的网格
+			nextGridBg.rows = Math.min(mainGridRows(curSec + 1, curZoom), sectionDisplaySteps(curSec + 1) * curZoom);
 			nextGridBg.visible = showNextSection;
 			hei += sectionHeightPx(curSec + 1);
 		}
 		else nextGridBg.visible = false;
 
 		gridBg.y = cachedSectionRow[curSec] * GRID_SIZE * curZoom;
-		gridBg.rows = mainGridRows(curSec, curZoom);
+		gridBg.rows = Math.min(mainGridRows(curSec, curZoom), sectionDisplaySteps(curSec) * curZoom);
 		hei += sectionHeightPx(curSec);
 
 		// 多k: 小节内事件切分出的网格段定位 (y/行数/可见性)
@@ -7705,7 +7795,7 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 
 					var timeStepper:PsychUINumericStepper = new PsychUINumericStepper(state.bg.x + 100, state.bg.y + 90, 1, Math.floor(curTime)/1000, 0, FlxG.sound.music.length/1000 - 0.01, 2, 80);
 					timeStepper.cameras = state.cameras;
-					var sectionStepper:PsychUINumericStepper = new PsychUINumericStepper(timeStepper.x + 160, timeStepper.y, 1, currentSec, 0, PlayState.SONG.notes.length - 1, 0);
+					var sectionStepper:PsychUINumericStepper = new PsychUINumericStepper(timeStepper.x + 160, timeStepper.y, 1, currentSec, 0, lastReachableSection(), 0);
 					sectionStepper.cameras = state.cameras;
 
 					var txt1:EditorsText = new EditorsText(timeStepper.x, timeStepper.y - 15, 100, Language.get('newchartEditor_time_in_seconds', 'Time (in seconds):'));
@@ -7743,6 +7833,7 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 								currentSec = i;
 							else break;
 						}
+						if(currentSec > lastReachableSection()) currentSec = lastReachableSection();
 						updateTime();
 					};
 					sectionStepper.onValueChange = function()
@@ -8478,7 +8569,7 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 		showNextGridButton.text.text = showNextSection		? Language.get('newchartEditor_hide_next_section', 'Hide Next Section') :  Language.get('newchartEditor_show_next_section', 'Show Next Section');
 
 		prevGridBg.visible = (curSec > 0 && showPreviousSection);
-		nextGridBg.visible = (curSec < PlayState.SONG.notes.length - 1 && showNextSection);
+		nextGridBg.visible = (curSec < lastReachableSection() && showNextSection);
 		positionGridSegments();
 		
 		noteTypeLabelsButton.text.text = showNoteTypeLabels ? Language.get('newchartEditor_hide_note_labels', 'Hide Note Labels') : Language.get('newchartEditor_show_note_labels', 'Show Note Labels');
@@ -8574,7 +8665,7 @@ class NewChartingState extends MusicBeatState implements PsychUIEventHandler.Psy
 		if(FlxG.sound.music != null && time >= FlxG.sound.music.length)
 		{
 			time = FlxG.sound.music.length - 1;
-			curSec = PlayState.SONG.notes.length - 1;
+			curSec = lastReachableSection();
 		}
 		FlxG.sound.music.time = time;
 		Conductor.songPosition = time;
