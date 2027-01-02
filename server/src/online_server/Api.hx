@@ -2,6 +2,8 @@ package online_server;
 
 import haxe.Json;
 import haxe.crypto.Base64;
+import OnlineReplayFormat;
+import ReplayIntegrity;
 import haxe.io.Bytes;
 import sys.thread.Mutex;
 // ServerHub and Account are secondary types of their modules (same file, second declaration).
@@ -1312,12 +1314,23 @@ class Api {
 		var score = LeaderboardStore.getScore(id);
 		if (score == null) return fail(404, "score not found");
 
-		var replay:Dynamic = null;
-		try replay = Json.parse(score.replay) catch (e:Dynamic) replay = null;
-		if (replay == null) return fail(404, "replay not found");
-		Reflect.setField(replay, "player", score.playerName);
-		Reflect.setField(replay, "songId", score.songId);
-		return json(200, replay);
+		// Rows written before the engine-native migration hold the old v4 input record.
+		// They cannot be played by this engine, so expose them as unavailable instead of
+		// pretending they are an engine replay.
+		var engineReplay = false;
+		try {
+			var stored:Dynamic = Json.parse(score.replay);
+			engineReplay = stored != null && Std.string(Reflect.field(stored, "format")) == ReplayIntegrity.FORMAT_NAME;
+		} catch (e:Dynamic) {}
+		if (!engineReplay) return fail(404, "replay not found (legacy format)");
+
+		return json(200, {
+			format: OnlineReplayFormat.FORMAT,
+			version: OnlineReplayFormat.VERSION,
+			replay: score.replay,
+			player: score.playerName,
+			songId: score.songId
+		});
 	}
 
 	static function topSong(request:HttpRequest):HttpResponse {

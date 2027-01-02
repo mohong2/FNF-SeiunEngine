@@ -1195,7 +1195,11 @@ class PlayState extends MusicBeatState
 			// Botplay and practice mode are forced off in replay mode to avoid conflicts
 			cpuControlled = false;
 			practiceMode = false;
-                } else if(!playOpponent) {
+                } else if(!playOpponent
+					#if ONLINE_ALLOWED
+					|| online.GameClient.isConnected()
+					#end
+				) {
                           if (ClientPrefs.data.saveReplayData)
                               replayExam.startRecording();
                 }
@@ -7422,6 +7426,9 @@ class PlayState extends MusicBeatState
 		var ret:Dynamic = callOnScripts('onEndSong', Scripts.EMPTY, false);
 		trace(SONG.validScore);
 		if(ret != FunkinLua.Function_Stop && !transitioning) {
+			// Keep the entry just saved so an online room can upload the engine replay after
+			// the local write succeeds. Null for practice / botplay / replay / editor runs.
+			var savedScoreEntry:Allscore.ScoreEntry = null;
 			if (SONG.validScore || SONG.validScore == null)
 			{
 				#if !switch
@@ -7429,9 +7436,9 @@ class PlayState extends MusicBeatState
 				if(Math.isNaN(percent)) percent = 0;
 				if (!replayMode && !practiceMode && !cpuControlled && !chartingMode)
 				{
-				// Prepare replay frame data (converted to Dynamic for Allscore)
-				var replayFrameData:Array<Dynamic> = (replayExam != null && ClientPrefs.data.saveReplayData)
-					? Replay.framesToDynamic(replayExam.getFrameData()) : null;
+				// Keep the typed frames; Allscore writes them to a standalone RSD file.
+				var replayFrameData:Array<FrameSave> = (replayExam != null && ClientPrefs.data.saveReplayData)
+					? replayExam.getFrameData() : null;
 
 				var details:Array<Dynamic> = [
 					Paths.formatToSongPath(SONG.song),
@@ -7470,7 +7477,7 @@ class PlayState extends MusicBeatState
 					ClientPrefs.data.asyncJudge
 				];
 				Highscore.saveScore(SONG.song, songScore, storyDifficulty, percent,sicks, goods, bads, shits, songMisses, maxcombo);
-				Allscore.addEntry(
+				savedScoreEntry = Allscore.addEntry(
 				SONG.song, storyDifficulty,
 				percent, ratingFC, ratingName,
 				songScore,
@@ -7478,7 +7485,7 @@ class PlayState extends MusicBeatState
 				replayFrameData,
 				details,
 				null,
-    			songSpeed, playbackRate, songSpeedType
+				songSpeed, playbackRate, songSpeedType, playOpponent
 			);
 				#end
 				}
@@ -7506,6 +7513,12 @@ class PlayState extends MusicBeatState
 			// Online results go to online.states.ResultsState (which reads the room state for the
 			// ranking) instead of the single-player PlayStateResultsSubstate.
 			if (online.GameClient.isConnected()) {
+				#if sys
+				// Online runs use the same engine .rsd as local history. Uploading it replaces the
+				// old Funkin-Psych-Online v4 input record; local replay saving already happened above.
+				if (savedScoreEntry != null)
+					online.network.EngineReplayUpload.submit(savedScoreEntry, songPoints, !playsAsBF());
+				#end
 				online.states.ResultsState.gainedPoints = songPoints;
 				transitioning = true;
 				FlxG.switchState(new online.states.ResultsState());
@@ -8127,6 +8140,7 @@ class PlayState extends MusicBeatState
 			mobileHeld[key] = true;
 			if (replayMode || cpuControlled || paused)
 				return;
+			Replay.notifyLanePress(key);
 			// 异步判定: 触摸自己的按下时刻 (多k 色块没有下面的 Controls 轮询, 只有这条路)
 			if (tickNs > 0) mobileNotePressed(key, tickNs);
 			// Same-frame multi-touch presses are queued and merged into one keyPressBatch by keysCheck, avoiding a full note scan per finger.
@@ -8143,6 +8157,7 @@ class PlayState extends MusicBeatState
 			if (key < 0 || key >= Note.ammo[mania] || key >= mobileHeld.length)
 				return;
 			mobileHeld[key] = false;
+			Replay.notifyLaneRelease(key);
 			// If same-frame presses are still pending, queue the release first so keysCheck processes press then release,
 			// otherwise a fast same-frame down+up would release before pressing and leave the key stuck.
 			if (_mobilePressQueue.indexOf(key) != -1)
@@ -9090,6 +9105,10 @@ class PlayState extends MusicBeatState
 			//			tailMiss(i, activeTailEnd[i], Conductor.songPosition);
 			//	}
 			//}
+			// Record the actual gameplay lane state: this includes gamepad input and true lane
+			// mapping, which the generic keyboard listener in Replay.update cannot see.
+			if (!nested && replayExam != null && replayExam.isRecording)
+				replayExam.recordLaneState(holdArray, pressArray, releaseArray);
 			_keyAnyHeld = anyHeld;
 			_keysCheckDepth--;
 	}
@@ -11075,6 +11094,8 @@ if (CompatEngine.isModern() && hasActiveScripts()) {
 		// 离开曲目: 清掉歌曲级/回放级上下文并解除曲目锁, 下一首重新解析。
 		backend.CompatDetect.leaveSong();
 		CompatEngine.unlockSong();
+		// Judgment windows restored for a replay must not leak into the next normal run.
+		Replay.restorePlaybackPrefs();
 
 		// Back to the menus: the watermark is visible again (ClientPrefs.data.showWatermark wins).
 		backend.Watermark.setVisible(true);
@@ -12174,7 +12195,8 @@ function calculateResetTime():Float {
 	 *   * the "noteMiss" listener's `unspawnNotes.remove(note)` is NOT portable (this engine's
 	 *     unspawnNotes holds PreloadedChartNote, not Note); the note goes back to the engine's note
 	 *     pool through recycleNote() instead.
-	 *   * `replayPlayer`/`replayRecorder`/`nameplates`/s3d are absent here.
+	 *   * the original `replayPlayer`/`replayRecorder` (v4 input format) are absent; the engine's
+	 *     Replay records online runs too, and online settlement uploads that .rsd instead.
 	 */
 
 	/** This client drives the opponent side itself. */

@@ -220,14 +220,6 @@ class FunkinNetwork {
 		});
 	}
 
-    // public static function postResults(path:String) {
-	// 	var http = new Http(API_URL + "/api/rankings/post");
-	// 	var input = File.read(path);
-	// 	http.fileTransfer("replay", "replay.funkinreplay", input, FileSystem.stat(path).size);
-	// 	http.request(true);
-	// 	input.close();
-    // }
-
 	public static function updateName(name:String):String {
 		var response = requestAPI({
 			path: "/api/account/rename",

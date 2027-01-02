@@ -7,7 +7,8 @@ import online.states.*;
 import online.substates.*;
 import online.util.*;
 import online.backend.schema.*;
-// This engine does not include online/replay/**, so that import is omitted.
+// This engine does not include online/replay/**. Online runs use the engine Replay
+// (source/Replay.hx) and upload the resulting .rsd; there is no separate v4 replay package.
 
 // The root `source/import.hx` injects globals into every file but must not be modified, so
 // the same injection is done here, once, for the whole `online.**` subtree, with package

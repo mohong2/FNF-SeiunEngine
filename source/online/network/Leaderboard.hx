@@ -3,6 +3,7 @@ package online.network;
 import Song.SwagSong;
 import haxe.Json;
 import haxe.Http;
+import OnlineReplayFormat;
 
 @:unreflective
 class Leaderboard {
@@ -14,20 +15,6 @@ class Leaderboard {
 		'All Time',
 		'Weekly'
 	];
-
-    public static function submitScore(replayData:String) {
-		if (!FunkinNetwork.loggedIn)
-            return null;
-
-		return FunkinNetwork.requestAPI({
-			path: "/api/score/submit",
-			headers: [
-				"content-type" => "application/json"
-			],
-			body: replayData,
-			post: true
-		});
-    }
 
 	public static function fetchLeaderboard(page:Int = 0, category:Null<String>, keys:Null<Int>, songID:String, callback:Array<TopScore>->Void) {
 		Thread.run(() -> {
@@ -59,13 +46,22 @@ class Leaderboard {
 		});
 	}
 
-	public static function fetchReplay(scoreID:String) {
+	/** Fetches the raw engine .rsd text for a server score, or null for missing/legacy rows. */
+	public static function fetchReplay(scoreID:String):String {
 		var response = FunkinNetwork.requestAPI("/api/score/replay?id=" + StringTools.urlEncode(scoreID));
 
 		if (response == null || response.isFailed())
 			return null;
 
-		return response.getString();
+		try {
+			var data:Dynamic = Json.parse(response.getString());
+			if (data == null || Std.string(Reflect.field(data, "format")) != OnlineReplayFormat.FORMAT)
+				return null;
+			var replay:Dynamic = Reflect.field(data, "replay");
+			return replay != null ? Std.string(replay) : null;
+		} catch (e:Dynamic) {
+			return null;
+		}
 	}
 
 	public static function reportScore(scoreID:String, desc:String) {

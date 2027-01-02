@@ -130,7 +130,7 @@ powershell -NoProfile -File server/start.ps1 -Stop        # 停止
 2. **联机禁用全部运行期 Note / 脚本优化**（`perfMode`、`bulkSkip`、`stockNoteSort`(强制原版全量排序)、`scriptArgReuse`、`limitNotes` 上限等，
    以及强制 botplay 的 Turbo）：它们会绕过命中上报点，导致远端看到你站着不动但连击在涨。只改本局内存，退出后恢复你的设置。
 3. **反作弊边界**：服务端不做对局模拟，判定在客户端本地完成后上报。局域网门槛低，不要把它当可信竞技环境。
-4. **录制**：联机时不要依赖录制功能（录制会把 `fixedTimestep` 与帧率钉死，是时间轴发散的来源）；这一点尚未自动拦截。
+4. **回放**：联机对局也使用本引擎 Replay 录制，结算后同样写入本地成绩历史，可在自由模式的历史记录中观看。已登录并连接自建服务器、且键数为 4–9K 时，会在本机回放写盘成功后，异步上传本引擎的 `.rsd` 和成绩摘要（`OnlineReplayFormat`）；上传失败不会阻塞结算，也不会删除本地回放。原版 Funkin-Psych-Online 的 v4 `inputs` 回放格式不再使用。
 
 ## 6. 离线构建 / Offline build
 
@@ -152,7 +152,7 @@ lime build windows -release -D SEIUN_NO_ONLINE
 | 能匹配、进不了房间 | 2568 是否放行；`publicAddress` 是否被 `--public-host` 指错 |
 | 「协议不符」 | 该地址不是 SeiunEngine 服务端，或两端 `Protocol`/版本不一致 |
 | 第二个客户端被踢 | 服务端加 `--disable-ip-lock` |
-| 远端看到我不动 | 联机时是否仍开着运行期优化（应被自动关闭）；是否用了 Turbo/录制 |
+| 远端看到我不动 | 联机时是否仍开着运行期优化（应被自动关闭）；是否用了 Turbo |
 | 选歌后开不了局 | 是否用了分段谱面/巨谱（联机只支持单文件谱面） |
 | 服务端起不来 | 端口占用（`-Status`/`-Stop`）；`server/logs/` 与 `server/logs/server-*.jsonl` 结构化日志 |
 | 公告/全局留言看不到 | 公告由控制台 `POST /api/console/announce` 发布（存盘 + 立即推送）；联机菜单会显示 `/api/front.announcement`，未设置时为空串。全局留言是另一条链路：`/api/sez` 每账号每 24h 一条、且同一玩家连发会被拒 |

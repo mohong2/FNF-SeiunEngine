@@ -2,6 +2,8 @@ package;
 
 import haxe.Json;
 import haxe.io.Bytes;
+import Replay;
+import ReplayIntegrity.ReplayValidation;
 #if sys
 import sys.io.File;
 import sys.FileSystem;
@@ -20,6 +22,8 @@ class Allscore
 	private static inline var SCORE_DIR:String = "./.scores/";
 	/** 旧扁平目录是否已完成迁移 (一次会话只做一次) */
 	private static var legacyMigrated:Bool = false;
+	/** Old replay_temp files are only swept once per session. */
+	private static var legacyReplayTempCleaned:Bool = false;
 
 	/** 难度名转目录安全名 (小写、空格转-, 与歌曲名同一套规则) */
 	private static function difficultyFolder(diffName:String):String
@@ -30,6 +34,11 @@ class Allscore
 	}
 
 	/** 根据难度索引取当前会话的难度名 (模组自定义难度同样生效) */
+	public static function getDifficultyName(difficulty:Int):String
+	{
+		return difficultyNameFor(difficulty);
+	}
+
 	private static function difficultyNameFor(difficulty:Int):String
 	{
 		if (CoolUtil.difficulties == null || CoolUtil.difficulties.length == 0)
@@ -43,6 +52,200 @@ class Allscore
 	private static function entryDir(songName:String, diffName:String):String
 	{
 		return SCORE_DIR + Paths.formatToSongPath(songName) + '/' + difficultyFolder(diffName) + '/';
+	}
+
+	/** Directory part of a stored path, including the trailing separator. */
+	private static function dirOfPath(path:String):String
+	{
+		if (path == null) return '';
+		var slash:Int = path.lastIndexOf('/');
+		var backslash:Int = path.lastIndexOf('\\');
+		if (backslash > slash) slash = backslash;
+		return slash >= 0 ? path.substr(0, slash + 1) : '';
+	}
+
+	private static function fileNameOfPath(path:String):String
+	{
+		if (path == null) return '';
+		var slash:Int = path.lastIndexOf('/');
+		var backslash:Int = path.lastIndexOf('\\');
+		if (backslash > slash) slash = backslash;
+		return path.substr(slash + 1);
+	}
+
+	/** Replays live next to their score file and differ only in the extension. */
+	private static function replayPathForScore(scorePath:String):String
+	{
+		var name:String = fileNameOfPath(scorePath);
+		if (name.endsWith('.json')) name = name.substr(0, name.length - 5);
+		return dirOfPath(scorePath) + name + '.rsd';
+	}
+
+	/** Resolved replay path for an entry, or null when it still uses the old embedded layout. */
+	public static function getReplayPath(entry:ScoreEntry):String
+	{
+		if (entry == null) return null;
+		if (entry.replayPath != null && entry.replayPath.length > 0) return entry.replayPath;
+		if (entry.replayFile != null && entry.replayFile.length > 0 && entry.filePath != null)
+		{
+			entry.replayPath = dirOfPath(entry.filePath) + entry.replayFile;
+			return entry.replayPath;
+		}
+		return null;
+	}
+
+	/** Builds the StateRecord that the standalone RSD stores; shared by save and migration. */
+	public static function stateRecordFromEntry(entry:ScoreEntry):StateRecord
+	{
+		var details:Array<Dynamic> = entry != null ? entry.details : null;
+		return {
+			songName: entry != null && entry.songName != null ? Paths.formatToSongPath(entry.songName) : '',
+			difficulty: entry != null ? entry.difficulty : 0,
+			playDate: entry != null ? entry.date : '',
+			songLength: details != null && details.length > 2 ? details[2] : 0,
+			songSpeed: entry != null ? entry.songSpeed : 1,
+			playbackRate: entry != null ? entry.playbackRate : 1,
+			healthGain: details != null && details.length > 13 ? details[13] : 1,
+			healthLoss: details != null && details.length > 14 ? details[14] : 1,
+			cpuControlled: details != null && details.length > 15 ? details[15] : false,
+			practiceMode: details != null && details.length > 16 ? details[16] : false,
+			instakillOnMiss: details != null && details.length > 17 ? details[17] : false,
+			songScore: entry != null ? entry.score : 0,
+			ratingPercent: entry != null ? entry.ratingPercent : 0,
+			ratingFC: entry != null ? entry.ratingFC : '',
+			songHits: details != null && details.length > 3 ? Int64Util.fromJson(details[3]) : 0,
+			highestCombo: entry != null ? entry.maxCombo : 0,
+			songMisses: entry != null ? entry.misses : 0,
+			sicks: entry != null ? entry.sicks : 0,
+			goods: entry != null ? entry.goods : 0,
+			bads: entry != null ? entry.bads : 0,
+			shits: entry != null ? entry.shits : 0,
+			noteTime: details != null && details.length > 9 ? details[9] : [],
+			noteMs: details != null && details.length > 10 ? details[10] : [],
+			songSpeedType: entry != null ? entry.songSpeedType : 'multiplicative',
+			sickWindow: details != null && details.length > 20 ? details[20] : 45,
+			goodWindow: details != null && details.length > 21 ? details[21] : 90,
+			badWindow: details != null && details.length > 22 ? details[22] : 135,
+			safeFrames: details != null && details.length > 23 ? details[23] : 10,
+			judgementTimings: details != null && details.length > 24 && details[24] != null ? details[24] : null,
+			judgementPreset: details != null && details.length > 26 && details[26] != null ? details[26] : null,
+			marvelousRatings: details != null && details.length > 25 && details[25] != null ? details[25] : null,
+			marvelousWindow: details != null && details.length > 30 && details[30] != null ? details[30] : null,
+			ratingOffset: details != null && details.length > 28 && details[28] != null ? details[28] : null,
+			guitarHeroSustains: details != null && details.length > 29 && details[29] != null ? details[29] : null,
+			asyncJudge: details != null && details.length > 31 && details[31] != null ? details[31] : null,
+			replayVersion: Replay.CURRENT_REPLAY_VERSION,
+			opponentMode: entry != null && entry.opponentMode == true
+		};
+	}
+
+	/** Writes frames + state to the RSD next to the given score path; updates the entry's link. */
+	private static function writeReplayFile(entry:ScoreEntry, frames:Array<FrameSave>, scorePath:String):Bool
+	{
+		#if sys
+		if (entry == null || frames == null || frames.length == 0 || scorePath == null) return false;
+		var replayPath:String = replayPathForScore(scorePath);
+		try
+		{
+			Replay.saveToFile(frames, stateRecordFromEntry(entry), replayPath, true);
+		}
+		catch (e:Dynamic)
+		{
+			CoolUtil.traceMsg('trace.errReplayWrite', 'Failed to write replay {}: {}', [replayPath, e]);
+			return false;
+		}
+		entry.replayFile = fileNameOfPath(replayPath);
+		entry.replayPath = replayPath;
+		return true;
+		#else
+		return false;
+		#end
+	}
+
+	/** Moves a legacy embedded replay into its own RSD and rewrites the score without the payload. */
+	private static function migrateLegacyEntry(entry:ScoreEntry):Bool
+	{
+		#if sys
+		if (entry == null || entry.replayData == null || entry.filePath == null) return false;
+		var frames:Array<FrameSave> = Replay.dynamicToFrames(entry.replayData);
+		if (frames.length == 0) return false;
+		if (!writeReplayFile(entry, frames, entry.filePath)) return false;
+		try
+		{
+			writeEntryToJson(entry, entry.filePath);
+		}
+		catch (e:Dynamic)
+		{
+			CoolUtil.traceMsg('trace.errScoreMigrate', 'Failed to migrate replay of {}: {}', [entry.filePath, e]);
+			return false;
+		}
+		entry.replayData = null;
+		return true;
+		#else
+		return false;
+		#end
+	}
+
+	/**
+	 * Returns a readable RSD path for playback, converting a legacy embedded replay once if needed.
+	 * Nothing is copied to a temp file and no Dynamic<->FrameSave round-trip is needed for new saves.
+	 */
+	public static function prepareReplayFile(entry:ScoreEntry):String
+	{
+		#if sys
+		if (entry == null) return null;
+		var path:String = getReplayPath(entry);
+		if (path != null && FileSystem.exists(path))
+		{
+			var validation:ReplayValidation = ReplayIntegrity.validateFile(path);
+			if (!validation.ok)
+			{
+				CoolUtil.traceMsg('trace.errReplayLoad', 'Failed to load replay {}: {}', [path, validation.reason]);
+				// A half-finished migration can leave both an embedded copy and a damaged
+				// sidecar. Continue to the embedded copy so it can be re-written safely.
+				if (entry.replayData == null) return null;
+			}
+			else return path;
+		}
+		if (entry.replayFile != null && entry.filePath != null)
+		{
+			path = dirOfPath(entry.filePath) + entry.replayFile;
+			if (FileSystem.exists(path))
+			{
+				entry.replayPath = path;
+				var validation:ReplayValidation = ReplayIntegrity.validateFile(path);
+				if (validation.ok) return path;
+				CoolUtil.traceMsg('trace.errReplayLoad', 'Failed to load replay {}: {}', [path, validation.reason]);
+				if (entry.replayData == null) return null;
+			}
+		}
+		if (entry.replayData != null && entry.filePath != null)
+		{
+			var frames:Array<FrameSave> = Replay.dynamicToFrames(entry.replayData);
+			if (frames.length == 0) return null;
+			if (!writeReplayFile(entry, frames, entry.filePath)) return null;
+			var embedded:Array<Dynamic> = entry.replayData;
+			entry.replayData = null;
+			try
+			{
+				writeEntryToJson(entry, entry.filePath);
+			}
+			catch (e:Dynamic)
+			{
+				entry.replayData = embedded;
+				CoolUtil.traceMsg('trace.errScoreMigrate', 'Failed to migrate replay of {}: {}', [entry.filePath, e]);
+			}
+			if (entry.replayData == null)
+			{
+				var validation:ReplayValidation = ReplayIntegrity.validateFile(entry.replayPath);
+				if (validation.ok) return entry.replayPath;
+				CoolUtil.traceMsg('trace.errReplayLoad', 'Failed to load replay {}: {}', [entry.replayPath, validation.reason]);
+			}
+		}
+		return null;
+		#else
+		return null;
+		#end
 	}
 
 	/** Directory the score history lives in, relative to the process working directory. */
@@ -59,7 +262,7 @@ class Allscore
 	{
 		#if sys
 		var files:Array<String> = [];
-		collectJsonFiles(SCORE_DIR, files);
+		collectJsonFiles(SCORE_DIR, files, true);
 		var out:Array<String> = [];
 		for (file in files)
 			out.push(file.substr(SCORE_DIR.length));
@@ -69,8 +272,8 @@ class Allscore
 		#end
 	}
 
-	/** 递归收集目录下所有 .json 文件路径 */
-	private static function collectJsonFiles(dir:String, into:Array<String>):Void
+	/** Recursively collects score JSON files, optionally including standalone replay files for backups. */
+	private static function collectJsonFiles(dir:String, into:Array<String>, includeReplays:Bool = false):Void
 	{
 		#if sys
 		if (!FileSystem.exists(dir) || !FileSystem.isDirectory(dir)) return;
@@ -83,7 +286,7 @@ class Allscore
 			{
 				if (FileSystem.isDirectory(path))
 					collectJsonFiles(path + '/', into);
-				else if (item.endsWith('.json'))
+				else if (item.endsWith('.json') || (includeReplays && item.endsWith('.rsd')))
 					into.push(path);
 			}
 			catch (e:Dynamic) {}
@@ -91,7 +294,44 @@ class Allscore
 		#end
 	}
 
-	/**
+		/**
+	 * The old history player wrote .scores/replay_temp/replay_temp.rsd before every playback.
+	 * Nothing reads or writes that directory now. Remove only app-generated .rsd/.tmp files
+	 * from that exact directory (never user scores), then remove the directory if empty.
+	 */
+	private static function cleanupLegacyReplayTemp():Void
+	{
+		if (legacyReplayTempCleaned) return;
+		legacyReplayTempCleaned = true;
+		#if sys
+		try
+		{
+			var dirs:Array<String> = [SCORE_DIR + "replay_temp/", SUtil.getStorageDirectory() + ".scores/replay_temp/"];
+			var seen:Array<String> = [];
+			for (dir in dirs)
+			{
+				if (dir == null || seen.indexOf(dir) >= 0) continue;
+				seen.push(dir);
+				if (!FileSystem.exists(dir) || !FileSystem.isDirectory(dir)) continue;
+				for (item in FileSystem.readDirectory(dir))
+				{
+					if (!item.endsWith(".rsd") && !item.endsWith(".tmp")) continue;
+					try FileSystem.deleteFile(dir + item) catch (e:Dynamic) {}
+				}
+				if (FileSystem.readDirectory(dir).length == 0) FileSystem.deleteDirectory(dir);
+			}
+		}
+		catch (e:Dynamic) {}
+		#end
+	}
+
+	/** Legacy records had no stable mod folder, so expose that uncertainty to the UI. */
+	public static function hasUnknownFolder(entry:ScoreEntry):Bool
+	{
+		return entry != null && ScoreQueryRules.hasUnknownFolder(entry.folder);
+	}
+
+/**
 	 * 把旧扁平目录 (./.scores/*.json) 的成绩/回放迁移到
 	 * ./.scores/<歌曲>/<难度>/ 子目录, 迁移成功才删除旧文件。
 	 */
@@ -112,11 +352,21 @@ class Allscore
 				var entry:ScoreEntry = readEntryFromJson(src);
 				if (entry == null || entry.songName == null) continue;
 
-				var dir:String = entryDir(entry.songName, difficultyNameFor(entry.difficulty));
+				var storedDiffName:String = (entry.difficultyName != null && entry.difficultyName.trim().length > 0)
+					? entry.difficultyName : difficultyNameFor(entry.difficulty);
+				var dir:String = entryDir(entry.songName, storedDiffName);
 				SUtil.mkDirs(dir);
 				var dest:String = dir + item;
 				if (FileSystem.exists(dest)) continue; // 目标已存在则跳过, 不覆盖
-
+				if (entry.replayData != null)
+				{
+					var frames:Array<FrameSave> = Replay.dynamicToFrames(entry.replayData);
+					if (frames.length > 0)
+					{
+						if (!writeReplayFile(entry, frames, dest)) continue;
+						entry.replayData = null;
+					}
+				}
 				writeEntryToJson(entry, dest);
 				FileSystem.deleteFile(src); // 新文件写成功后才删旧文件
 			}
@@ -133,6 +383,7 @@ class Allscore
 		entries = new Map();
 
 		#if sys
+		cleanupLegacyReplayTemp();
 		if (!FileSystem.exists(SCORE_DIR))
 		{
 			FileSystem.createDirectory(SCORE_DIR);
@@ -150,6 +401,7 @@ class Allscore
 					var entry = readEntryFromJson(filePath);
 					if (entry != null)
 					{
+						if (entry.replayData != null) migrateLegacyEntry(entry);
 						var key = Highscore.formatSong(entry.songName, entry.difficulty);
 						if (!entries.exists(key)) entries.set(key, []);
 						entries.get(key).push(entry);
@@ -173,10 +425,11 @@ class Allscore
 		rating:Float = -1, ratingFC:String = "", ratingName:String = "", score:haxe.Int64 = 0,
 		marvelouses:haxe.Int64 = -1, sicks:haxe.Int64 = -1, goods:haxe.Int64 = -1, bads:haxe.Int64 = -1, shits:haxe.Int64 = -1,
 		misses:haxe.Int64 = -1, maxCombo:haxe.Int64 = -1,
-		replayData:Array<Dynamic> = null,
+		replayFrames:Array<FrameSave> = null,
 		details:Array<Dynamic> = null,
 		?date:String,
-		?songSpeed:Float = 1, ?playbackRate:Float = 1, ?songSpeedType:String = "multiplicative"):Void
+		?songSpeed:Float = 1, ?playbackRate:Float = 1, ?songSpeedType:String = "multiplicative",
+		?opponentMode:Bool = false):ScoreEntry
 	{
 		#if sys
 		details = normalizeDetails(details);
@@ -211,15 +464,21 @@ class Allscore
 			shits: shits,
 			misses: misses,
 			maxCombo: maxCombo,
-			replayData: replayData,
+			replayData: null,
 			details: details,
 			songSpeed: songSpeed,
 			playbackRate: playbackRate,
 			songSpeedType: songSpeedType,
+			opponentMode: opponentMode,
 			filePath: filePath
 		};
 
-		// 单个 JSON 文件保存所有数据（分数 + 详情 + replay）
+		// Keep the replay in its own file; the score JSON stays small enough to build history quickly.
+		if (replayFrames != null && replayFrames.length > 0)
+		{
+			if (!writeReplayFile(entry, replayFrames, filePath))
+				CoolUtil.traceMsg('trace.errReplayWrite', 'Failed to save replay for score {}', [filePath]);
+		}
 		writeEntryToJson(entry, filePath);
 
 		if (!entries.exists(key)) entries.set(key, []);
@@ -227,92 +486,136 @@ class Allscore
 		list.unshift(entry);
 
 		CoolUtil.traceMsg('trace.addedEntry', 'Added entry for {} [{}] -> {}', [songName, difficulty, filePath]);
+		return entry;
+		#else
+		return null;
 		#end
 	}
 
-	public static function getHistory(songName:String, difficulty:Int):Array<ScoreEntry>
+	/**
+	 * History for one song/difficulty. When `difficultyName` is supplied it is the stable
+	 * key: the name directory is authoritative and entries are matched by their stored
+	 * difficulty name, not by the index that happened to be used when they were saved.
+	 * The old numeric directory is still merged (not only used when the name directory
+	 * is empty), so scores from both layouts remain visible after repeated upgrades.
+	 */
+	public static function getHistory(songName:String, difficulty:Int, ?modFolder:String, ?difficultyName:String):Array<ScoreEntry>
 	{
-		// 只读取该歌曲/难度子目录, 不再全量扫描所有成绩文件
 		var list:Array<ScoreEntry> = [];
 		#if sys
+		cleanupLegacyReplayTemp();
 		migrateLegacyFiles();
 		if (!FileSystem.exists(SCORE_DIR))
 			FileSystem.createDirectory(SCORE_DIR);
 
-		var diffName:String = difficultyNameFor(difficulty);
-		var dir:String = entryDir(songName, diffName);
-		if (FileSystem.exists(dir) && FileSystem.isDirectory(dir))
+		var wantedDiffName:String = (difficultyName != null && difficultyName.trim().length > 0)
+			? difficultyName : difficultyNameFor(difficulty);
+		var dir:String = entryDir(songName, wantedDiffName);
+		var legacyDir:String = SCORE_DIR + Paths.formatToSongPath(songName) + '/' + difficulty + '/';
+		var seen:Array<String> = [];
+
+		function readDirectory(scanDir:String, fromNameDirectory:Bool):Void
 		{
-			var files:Array<String> = FileSystem.readDirectory(dir);
+			if (!FileSystem.exists(scanDir) || !FileSystem.isDirectory(scanDir)) return;
+			var files:Array<String> = FileSystem.readDirectory(scanDir);
 			for (file in files)
 			{
 				if (!file.endsWith('.json')) continue;
+				var filePath:String = scanDir + file;
+				if (seen.indexOf(filePath) >= 0) continue;
+				seen.push(filePath);
 				try
 				{
-					var entry:ScoreEntry = readEntryFromJson(dir + file);
-					if (entry != null) list.push(entry);
+					var entry:ScoreEntry = readEntryFromJson(filePath);
+					if (entry == null) continue;
+					if (modFolder != null && !ScoreQueryRules.folderMatches(entry.folder, modFolder)) continue;
+					if (!ScoreQueryRules.matchesEntryDifficulty(entry.difficultyName, entry.difficulty,
+						wantedDiffName, difficulty, fromNameDirectory)) continue;
+					if (entry.replayData != null) migrateLegacyEntry(entry);
+					list.push(entry);
 				}
 				catch (e:Dynamic)
 				{
-					CoolUtil.traceMsg('trace.errScoreRead', 'Error reading score file {}{}: {}', [dir, file, e]);
+					CoolUtil.traceMsg('trace.errScoreRead', 'Error reading score file {}{}: {}', [scanDir, file, e]);
 				}
 			}
 		}
-		// 兼容上一版本的数字难度目录 (./.scores/<song>/2/): 名字目录为空时回退读取
-		if (list.length == 0)
-		{
-			var legacyDir:String = SCORE_DIR + Paths.formatToSongPath(songName) + '/' + difficulty + '/';
-			if (FileSystem.exists(legacyDir) && FileSystem.isDirectory(legacyDir))
-			{
-				var files:Array<String> = FileSystem.readDirectory(legacyDir);
-				for (file in files)
-				{
-					if (!file.endsWith('.json')) continue;
-					try
-					{
-						var entry:ScoreEntry = readEntryFromJson(legacyDir + file);
-						if (entry != null) list.push(entry);
-					}
-					catch (e:Dynamic)
-					{
-						CoolUtil.traceMsg('trace.errScoreRead', 'Error reading score file {}{}: {}', [legacyDir, file, e]);
-					}
-				}
-				list.sort((a, b) -> Reflect.compare(b.date, a.date));
-			}
-		}
+
+		readDirectory(dir, true);
+		if (legacyDir != dir) readDirectory(legacyDir, false);
 		list.sort((a, b) -> Reflect.compare(b.date, a.date));
 		#end
 		return list;
 	}
 
-	public static function deleteEntry(songName:String, difficulty:Int, index:Int):Void
+	/**
+	 * Deletes one score/replay file and evicts any copies from the optional in-memory cache.
+	 *
+	 * History is read from disk, while `entries` is only filled by Allscore.load()/addEntry().
+	 * Deleting by an index into that cache could therefore do nothing in a fresh session, or
+	 * remove a different file after entries were added during the session. The selected entry's
+	 * real file path is the stable identity.
+	 */
+	public static function deleteEntryByFilePath(filePath:String):Bool
 	{
 		#if sys
-		var key:String = Highscore.formatSong(songName, difficulty);
-		if (!entries.exists(key)) return;
-
-		var list = entries.get(key);
-		if (index < 0 || index >= list.length) return;
-
-		var entry = list[index];
-
-		// 删除唯一的 JSON 文件
-		if (entry.filePath != null && entry.filePath != "" && FileSystem.exists(entry.filePath))
+		if (filePath == null || filePath.length == 0 || !FileSystem.exists(filePath))
+			return false;
+		try
+		{
+			FileSystem.deleteFile(filePath);
+			CoolUtil.traceMsg('trace.deletedScore', 'Deleted score file: {}', [filePath]);
+		}
+		catch (e:Dynamic)
+		{
+			CoolUtil.traceMsg('trace.failDeleteScore', 'Failed to delete file: {}', [e]);
+			return false;
+		}
+		// The standalone replay is part of the same history entry.
+		var replayPath:String = replayPathForScore(filePath);
+		if (replayPath != filePath && FileSystem.exists(replayPath))
 		{
 			try
 			{
-				FileSystem.deleteFile(entry.filePath);
-				CoolUtil.traceMsg('trace.deletedScore', 'Deleted score file: {}', [entry.filePath]);
+				FileSystem.deleteFile(replayPath);
 			}
 			catch (e:Dynamic)
 			{
-				CoolUtil.traceMsg('trace.failDeleteScore', 'Failed to delete file: {}', [e]);
+				CoolUtil.traceMsg('trace.failDeleteScore', 'Failed to delete replay file: {}', [e]);
 			}
 		}
 
-		list.splice(index, 1);
-		if (list.length == 0) entries.remove(key);
+		var emptyKeys:Array<String> = [];
+		for (key in entries.keys())
+		{
+			var list:Array<ScoreEntry> = entries.get(key);
+			if (list == null) continue;
+			var i:Int = list.length - 1;
+			while (i >= 0)
+			{
+				if (list[i] != null && list[i].filePath == filePath)
+					list.splice(i, 1);
+				i--;
+			}
+			if (list.length == 0) emptyKeys.push(key);
+		}
+		for (key in emptyKeys)
+			entries.remove(key);
+		return true;
+		#else
+		return false;
+		#end
+	}
+
+	public static function deleteEntry(songName:String, difficulty:Int, index:Int, ?modFolder:String, ?difficultyName:String):Void
+	{
+		#if sys
+		// Keep the old API working against the same sorted, disk-backed list the history UI uses.
+		var list:Array<ScoreEntry> = getHistory(songName, difficulty, modFolder, difficultyName);
+		if (index < 0 || index >= list.length) return;
+		var entry:ScoreEntry = list[index];
+		if (entry != null && entry.filePath != null)
+			deleteEntryByFilePath(entry.filePath);
 		#end
 	}
 
@@ -356,12 +659,15 @@ class Allscore
 			songSpeed: entry.songSpeed,
 			playbackRate: entry.playbackRate,
 			songSpeedType: entry.songSpeedType,
+			opponentMode: entry.opponentMode == true,
 			// Int64 must not reach haxe.Json: cpp.Int64 is a native class, JsonPrinter reflects
 			// it as an object with no fields and throws "Null Object Reference". details still
 			// carries the Int64 gameplay counters (score/hits/misses/maxCombo), so copy them as
 			// numbers - the exact shape older score files already have (see Int64Util.jsonSafe).
 			details: Int64Util.jsonSafeArray(entry.details),
-			replayData: entry.replayData
+			replayFile: entry.replayFile,
+			// Legacy records keep their payload until the one-time split succeeds; split records omit it.
+			replayData: (entry.replayFile == null || entry.replayFile.length == 0) ? entry.replayData : null
 		};
 
 		var json:String;
@@ -463,6 +769,8 @@ class Allscore
 			details = cast data.details;
 		details = normalizeDetails(details);
 
+		var replayFile:String = data.replayFile != null ? Std.string(data.replayFile) : null;
+
 		var entry:ScoreEntry = {
 			songName: data.songName != null ? Std.string(data.songName) : null,
 			difficulty: difficulty,
@@ -481,10 +789,13 @@ class Allscore
 			misses: Int64Util.fromJson(data.misses),
 			maxCombo: Int64Util.fromJson(data.maxCombo),
 			replayData: data.replayData,
+			replayFile: replayFile,
+			replayPath: (replayFile != null && replayFile.length > 0) ? dirOfPath(filePath) + replayFile : null,
 			details: details,
 			songSpeed: songSpeed,
 			playbackRate: playbackRate,
 			songSpeedType: data.songSpeedType != null ? Std.string(data.songSpeedType) : 'multiplicative',
+			opponentMode: (data.opponentMode == true || Std.string(data.opponentMode).toLowerCase() == 'true'),
 			filePath: filePath
 		};
 		// 没有歌名无法路由/展示, 直接跳过该文件 (不阻塞列表)
@@ -497,18 +808,85 @@ class Allscore
 	}
 
 	/**
-	 * 检查 ScoreEntry 是否包含 replay 数据。
-	 * 最大限度的宽松: 只要 replayData 非空 (数组有元素, 或对象包装) 就算有回放,
-	 * 完全不校验帧结构 —— 拿到数据就允许进回放, 帧内容统一由 Replay.normalizeFrames 兜底。
+	 * Cheap availability check for list rows: existence + size only. It deliberately does
+	 * not parse every replay while building a history list; getReplayStatus() is the full
+	 * check used for the selected row and before playback.
 	 */
 	public static function hasReplayData(entry:ScoreEntry):Bool
 	{
+		if (entry == null) return false;
+		if (entry.replayFile != null && entry.replayFile.length > 0)
+		{
+			#if sys
+			var path:String = getReplayPath(entry);
+			if (path == null || !FileSystem.exists(path) || FileSystem.isDirectory(path)) return false;
+			try
+			{
+				// Any non-empty file counts as present; full health (including the playback
+				// size limit) is checked for the selected row by getReplayStatus().
+				return FileSystem.stat(path).size > 0;
+			}
+			catch (e:Dynamic) return false;
+			#else
+			return true;
+			#end
+		}
 		if (entry.replayData == null) return false;
 		if (Std.isOfType(entry.replayData, Array))
 			return ((cast entry.replayData:Array<Dynamic>).length > 0);
 		return (Type.typeof(entry.replayData) == TObject);
 	}
+
+	/** Full replay health used by details and before playback; reason codes are stable. */
+	public static function getReplayStatus(entry:ScoreEntry):ReplayAvailability
+	{
+		if (entry == null) return {ok: false, reason: 'missing'};
+		if (entry.replayFile != null && entry.replayFile.length > 0)
+		{
+			#if sys
+			var path:String = getReplayPath(entry);
+			if (path != null && FileSystem.exists(path) && !FileSystem.isDirectory(path))
+			{
+				var validation:ReplayValidation = ReplayIntegrity.validateFile(path);
+				if (validation.ok) return {ok: true, reason: ''};
+				if (entry.replayData == null) return {ok: false, reason: validation.reason};
+			}
+			else if (entry.replayData == null)
+			{
+				return {ok: false, reason: 'missing'};
+			}
+			#else
+			return {ok: true, reason: ''};
+			#end
+		}
+		if (entry.replayData == null) return {ok: false, reason: 'missing'};
+		var frames:Array<FrameSave> = Replay.dynamicToFrames(entry.replayData);
+		if (frames.length == 0) return {ok: false, reason: 'invalid_frame'};
+		if (frames.length > ReplayIntegrity.MAX_FRAMES) return {ok: false, reason: 'too_many_frames'};
+		return {ok: true, reason: ''};
+	}
+
+	/** A copy for pause/results display: no replay payload and no per-note graph arrays. */
+	public static function lightEntryForPlayback(entry:ScoreEntry):ScoreEntry
+	{
+		if (entry == null) return null;
+		var copy:ScoreEntry = cast Reflect.copy(entry);
+		copy.replayData = null;
+		if (copy.details != null)
+		{
+			copy.details = copy.details.copy();
+			if (copy.details.length > 9) copy.details[9] = null;
+			if (copy.details.length > 10) copy.details[10] = null;
+		}
+		return copy;
+	}
 }
+
+typedef ReplayAvailability = {
+	var ok:Bool;
+	/** "" when ok; otherwise missing / io_error / too_large / invalid_* / bad_checksum / ... */
+	var reason:String;
+};
 
 /** 统一 ScoreEntry typedef，移除废弃字段，新增 filePath */
 typedef ScoreEntry = {
@@ -529,6 +907,12 @@ typedef ScoreEntry = {
 	var misses:haxe.Int64;
 	var maxCombo:haxe.Int64;
 	@:optional var replayData:Array<Dynamic>;
+	/** Standalone replay file name stored next to the score JSON. */
+	@:optional var replayFile:String;
+	/** Runtime-resolved replay path; not persisted. */
+	@:optional var replayPath:String;
+	/** Local player was on the dad side for this run (online rooms can assign either side). */
+	@:optional var opponentMode:Bool;
 	@:optional var details:Array<Dynamic>;
 	var songSpeed:Float;
 	var playbackRate:Float;

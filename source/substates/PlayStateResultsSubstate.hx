@@ -502,9 +502,10 @@ class PlayStateResultsSubstate extends MusicBeatSubstate
 		var best:ScoreEntry = null;
 		if (isReplay)
 		{
-			var history = Allscore.getHistory(PlayState.SONG.song, PlayState.storyDifficulty);
-			if (history.length > 0)
-				best = history[0];
+			var history = Allscore.getHistory(PlayState.SONG.song, PlayState.storyDifficulty, Paths.currentModDirectory,
+				Allscore.getDifficultyName(PlayState.storyDifficulty));
+			for (entry in history)
+				if (best == null || entry.score > best.score) best = entry;
 		}
 
 		function fmtDev(current:haxe.Int64, bestVal:haxe.Int64):String
@@ -1345,70 +1346,24 @@ return Std.string(v);
 
 				try
 				{
-					// Load the most recent history entry so PauseSubState can show replay info
-					var history = Allscore.getHistory(PlayState.SONG.song, PlayState.storyDifficulty);
-					if (history.length > 0)
+					// Rewatching a replay must rewatch that entry; a normal run replays the one just saved.
+					var entry:ScoreEntry = replayEntry;
+					if (entry == null)
 					{
-						PauseSubState.entries = history[0];
-
-						// Prepare the replay file: convert the stored replay data back to FrameSave and write a temp file
-						#if sys
-						var entry = history[0];
-						var frames:Array<FrameSave> = [];
-						if (entry.replayData != null)
-						{
-							frames = Replay.dynamicToFrames(entry.replayData);
-						}
-
-						var details:Array<Dynamic> = entry.details;
-						var stateRecord:StateRecord = {
-							songName: Paths.formatToSongPath(entry.songName),
-							difficulty: entry.difficulty,
-							playDate: entry.date,
-							songLength: details != null && details.length > 2 ? details[2] : 0,
-							songSpeed: entry.songSpeed,
-							playbackRate: entry.playbackRate,
-							healthGain: details != null && details.length > 13 ? details[13] : 1,
-							healthLoss: details != null && details.length > 14 ? details[14] : 1,
-							cpuControlled: details != null && details.length > 15 ? details[15] : false,
-							practiceMode: details != null && details.length > 16 ? details[16] : false,
-							instakillOnMiss: details != null && details.length > 17 ? details[17] : false,
-							songScore: entry.score,
-							ratingPercent: entry.ratingPercent,
-							ratingFC: entry.ratingFC,
-							songHits: details != null && details.length > 3 ? Int64Util.fromJson(details[3]) : 0,
-							highestCombo: entry.maxCombo,
-							songMisses: entry.misses,
-							sicks: entry.sicks,
-							goods: entry.goods,
-							bads: entry.bads,
-							shits: entry.shits,
-							noteTime: details != null && details.length > 9 ? details[9] : [],
-							noteMs: details != null && details.length > 10 ? details[10] : [],
-							songSpeedType: entry.songSpeedType,
-							sickWindow: details != null && details.length > 20 ? details[20] : 45,
-							goodWindow: details != null && details.length > 21 ? details[21] : 90,
-							badWindow: details != null && details.length > 22 ? details[22] : 135,
-							safeFrames: details != null && details.length > 23 ? details[23] : 10,
-							judgementTimings: details != null && details.length > 24 && details[24] != null ? details[24] : null,
-							judgementPreset: details != null && details.length > 26 && details[26] != null ? details[26] : null,
-							marvelousRatings: details != null && details.length > 25 && details[25] != null ? details[25] : null,
-							marvelousWindow: details != null && details.length > 30 && details[30] != null ? details[30] : null,
-							// osu! tail judgement / judgement feel: force-restored from the score details
-							//osuTailJudgement: details != null && details.length > 27 && details[27] != null ? details[27] : null,
-							ratingOffset: details != null && details.length > 28 && details[28] != null ? details[28] : null,
-							guitarHeroSustains: details != null && details.length > 29 && details[29] != null ? details[29] : null,
-							asyncJudge: details != null && details.length > 31 && details[31] != null ? details[31] : null,
-							replayVersion: 2
-						};
-
-						var tempDir:String = CoolUtil.getReplayTempDir();
-						SUtil.mkDirs(tempDir);
-						var tempPath:String = tempDir + 'replay_temp.rsd';
-						Replay.saveToFile(frames, stateRecord, tempPath);
-						Replay.preparedPath = tempPath;
-						#end
+						var history:Array<ScoreEntry> = Allscore.getHistory(PlayState.SONG.song, PlayState.storyDifficulty, Paths.currentModDirectory,
+							Allscore.getDifficultyName(PlayState.storyDifficulty));
+						if (history.length > 0) entry = history[0];
 					}
+					var replayPath:String = Allscore.prepareReplayFile(entry);
+					if (entry == null || replayPath == null)
+					{
+						PlayState.replayMode = false;
+						PlayState.isStoryMode = prevStoryMode;
+						CoolUtil.traceMsg('trace.scoreHistory.playReplay', 'Cannot play replay: replay data is missing or damaged.', []);
+						return;
+					}
+					PauseSubState.entries = Allscore.lightEntryForPlayback(entry);
+					Replay.preparedPath = replayPath;
 
 					var songLowercase:String = Paths.formatToSongPath(PlayState.SONG.song);
 					var poop:String = Highscore.formatSong(songLowercase, PlayState.storyDifficulty);

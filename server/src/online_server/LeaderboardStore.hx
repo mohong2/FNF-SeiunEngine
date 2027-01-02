@@ -1,6 +1,8 @@
 package online_server;
 
 import haxe.Json;
+import OnlineReplayFormat;
+import ReplayIntegrity;
 import online_server.db.Db;
 import online_server.db.LeaderboardRepo;
 // Account is a secondary type of the online_server.AccountStore module.
@@ -76,7 +78,7 @@ typedef PlayerStats = {
 
 /**
  * Scores / replays / song comments / reports, stored in SQLite through LeaderboardRepo.
- * Submission validation: ReplayData version 4, non-empty inputs, and points / score caps.
+ * Submission validation: engine .rsd integrity, non-practice/non-bot state, points / score caps.
  * Pagination is a fixed PAGE_ROWS and 'week' is approximated as the last 7 days.
  *
  * This class is the validation / response-assembly facade: parameter checks, the key-mode and
@@ -118,7 +120,7 @@ class LeaderboardStore {
 
 	public static function storagePath():String return path;
 
-	// ---- parsing helpers (replay is arbitrary client JSON) ----
+	// ---- parsing helpers (the replay is a validated engine .rsd string) ----
 
 	static function numOf(o:Dynamic, field:String, fallback:Float = 0.0):Float {
 		try {
@@ -154,37 +156,59 @@ class LeaderboardStore {
 	// ---- submission ----
 
 	/** Validates and stores a score; on failure result.error is the client-facing message. */
-	public static function submit(a:Account, replay:Dynamic):SubmitResult {
-		if (replay == null)
+	public static function submit(a:Account, data:Dynamic):SubmitResult {
+		if (data == null)
 			return { ok: false, error: "Empty Replay Data!", entry: null };
 
-		var version = numOf(replay, "version", 0);
-		if (version != 4)
-			return { ok: false, error: "Replay version mismatch error, can't submit!\nPlease update!", entry: null };
+		// The upload envelope is engine-native. The legacy Funkin-Psych-Online v4 input record
+		// is deliberately rejected: this server stores the same .rsd file the game watches.
+		if (strOf(data, "format") != OnlineReplayFormat.FORMAT)
+			return { ok: false, error: "Legacy v4 replays are not accepted; submit the engine .rsd replay instead.", entry: null };
+		var version = numOf(data, "version", 0);
+		if (version != OnlineReplayFormat.VERSION)
+			return { ok: false, error: "Replay format version mismatch error, can't submit!\nPlease update!", entry: null };
 
-		var inputs:Dynamic = try Reflect.field(replay, "inputs") catch (e:Dynamic) null;
-		var inputCount:Int = (inputs != null && Std.isOfType(inputs, Array)) ? (cast inputs : Array<Dynamic>).length : -1;
-
-		var sicks = numOf(replay, "sicks");
-		var goods = numOf(replay, "goods");
-		var bads = numOf(replay, "bads");
-		var shits = numOf(replay, "shits");
-		var noteEvents = sicks + goods + bads + shits;
-		if (noteEvents <= 0 || inputCount == 0)
+		var replayText = strOf(data, "replay");
+		if (replayText == null || replayText.length == 0)
 			return { ok: false, error: "Empty Replay", entry: null };
 
-		var points = numOf(replay, "points");
-		var score = numOf(replay, "score");
-		if (points < 0 || points > 10000 || score > 100000000)
-			return { ok: false, error: "Illegal Score Value in the Replay Data", entry: null };
+		var validity = ReplayIntegrity.validateContent(replayText);
+		if (!validity.ok)
+			return { ok: false, error: "Invalid replay: " + validity.reason, entry: null };
 
-		var keys = Std.int(numOf(replay, "keys", 4));
+		var parsed:Dynamic = null;
+		try parsed = Json.parse(replayText) catch (e:Dynamic) parsed = null;
+		var state:Dynamic = parsed != null ? Reflect.field(parsed, "stateRecord") : null;
+		if (state == null)
+			return { ok: false, error: "Invalid replay: missing state", entry: null };
+		if (boolOf(state, "cpuControlled", false) || boolOf(state, "practiceMode", false))
+			return { ok: false, error: "Practice and botplay replays cannot be submitted", entry: null };
+
+		// Gameplay numbers come from the checksum-covered state record, not the loose envelope.
+		var sicks = numOf(state, "sicks");
+		var goods = numOf(state, "goods");
+		var bads = numOf(state, "bads");
+		var shits = numOf(state, "shits");
+		var noteEvents = sicks + goods + bads + shits;
+		if (noteEvents <= 0)
+			return { ok: false, error: "Empty Replay", entry: null };
+
+		var points = numOf(data, "points");
+		var score = numOf(state, "songScore");
+		if (points < 0 || points > 10000 || score < 0 || score > 100000000)
+			return { ok: false, error: "Illegal Score Value in the Replay Data", entry: null };
+		var accuracy = numOf(state, "ratingPercent") * 100;
+		if (accuracy < 0) accuracy = 0;
+		if (accuracy > 100) accuracy = 100;
+
+		var keys = Std.int(numOf(data, "keys", 4));
 		if (keys <= 0) keys = 4;
-		var song = strOf(replay, "song");
-		var difficulty = strOf(replay, "difficulty");
-		var chartHash = strOf(replay, "chart_hash");
+		var song = strOf(data, "song");
+		if (song == null || song == "") song = strOf(state, "songName");
+		var difficulty = strOf(data, "difficulty");
+		var chartHash = strOf(data, "chart_hash");
 		var songId = slug(song) + "-" + slug(difficulty) + "-" + slug(chartHash);
-		var strum = boolOf(replay, "opponent_mode", false) ? 1 : 2;
+		var strum = (Reflect.field(state, "opponentMode") != null ? boolOf(state, "opponentMode", false) : boolOf(data, "opponent_mode", false)) ? 1 : 2;
 
 		return Db.lockTx(function() {
 			// One counter is shared by scores / comments / reports, so ids stay s4 / c1 / r3.
@@ -200,17 +224,17 @@ class LeaderboardStore {
 				strum: strum,
 				keys: keys,
 				score: score,
-				accuracy: numOf(replay, "accuracy"),
+				accuracy: accuracy,
 				points: points,
-				misses: numOf(replay, "misses"),
+				misses: numOf(state, "songMisses"),
 				sicks: sicks,
 				goods: goods,
 				bads: bads,
 				shits: shits,
-				playbackRate: numOf(replay, "playback_rate", 1),
-				modURL: strOf(replay, "mod_url"),
-				category: strOf(replay, "category"),
-				replay: Json.stringify(replay),
+				playbackRate: numOf(state, "playbackRate", 1),
+				modURL: strOf(data, "mod_url"),
+				category: strOf(data, "category"),
+				replay: replayText,
 				submitted: JsonStore.isoNow(),
 				submittedTs: Date.now().getTime() / 1000
 			};

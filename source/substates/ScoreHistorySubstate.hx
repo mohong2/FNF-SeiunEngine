@@ -51,6 +51,8 @@ class ScoreHistorySubstate extends MusicBeatSubstate
 	var deleteConfirmPending:Bool = false;
 	var deleteConfirmTimer:FlxTimer = null;
 	var deleteConfirmTxt:FlxText;
+	var noticeTxt:FlxText = null;
+	var noticeTimer:FlxTimer = null;
 
 	var hoverRow:Int = -1;
 	var lastClickRow:Int = -1;
@@ -58,14 +60,35 @@ class ScoreHistorySubstate extends MusicBeatSubstate
 
 	var detailGroup:FlxTypedGroup<FlxText>;
 	var detailBG:FlxSprite;
+	/** Reused label/value controls. Rebuilding ~20 FlxTexts (and tweens) on every selection was the main UI hitch. */
+	var detailTextPool:Array<FlxText> = [];
+	var detailTextUsed:Int = 0;
 
 	var graphBG:FlxSprite;
 	var graphNote:FlxSprite;
+	/** Reused vector canvas for the judgement scatter; only the bitmap target is recreated. */
+	var graphShape:Shape = null;
+	var graphTween:FlxTween = null;
+	var graphTimer:FlxTimer = null;
+	var graphPendingEntry:ScoreEntry = null;
+	var graphShownFor:ScoreEntry = null;
+	// Scratch buffers for grouping scatter points by colour (one fill per colour instead of one per note).
+	var graphX:Array<Float> = [];
+	var graphY:Array<Float> = [];
+	var graphColor:Array<Int> = [];
+	static inline var GRAPH_DEBOUNCE:Float = 0.08;
+	/** Labels are static per language; cache their measured widths instead of allocating temp FlxTexts every selection. */
+	var labelWidthCache:Map<String, Float> = new Map();
+	/** Row whose selected styling is currently applied, so a selection only repaints two rows. */
+	var lastPaintedSelected:Int = -1;
 
 	var entries:Array<ScoreEntry> = [];
 	var curSelected:Int = 0;
 	var songName:String;
 	var difficulty:Int;
+	/** Stable difficulty name this history was opened for (survives difficulty-list reordering). */
+	var difficultyName:String;
+	var folderFilter:String = '';
 
 	var scrollOffset:Float = 0;
 	var itemHeight:Float = 58;
@@ -92,7 +115,7 @@ class ScoreHistorySubstate extends MusicBeatSubstate
 	var ratingIcon:FlxSprite;
 	var ratingIconTween:FlxTween;
 
-	public function new(songName:String, difficulty:Int)
+	public function new(songName:String, difficulty:Int, ?difficultyName:String)
 	{
 		super();
 
@@ -109,10 +132,22 @@ class ScoreHistorySubstate extends MusicBeatSubstate
 
 		this.songName = songName;
 		this.difficulty = difficulty;
+		this.difficultyName = (difficultyName != null && difficultyName.trim().length > 0)
+			? difficultyName : Allscore.getDifficultyName(difficulty);
 		try
 		{
-			// getHistory now reads only the song/difficulty subdirectory, so no full scan is needed
-			entries = Allscore.getHistory(songName, difficulty);
+			// The directory is shared by mods that ship the same song/difficulty, so keep the
+			// history scoped to the mod currently selected in Freeplay.
+			var folderFilter:String = '';
+			if (FreeplayState.instance != null)
+			{
+				var songData = FreeplayState.instance.getCurrentSong();
+				if (songData != null)
+					folderFilter = (songData.modFolder != null && songData.modFolder.length > 0)
+						? songData.modFolder : (songData.folder != null ? songData.folder : '');
+			}
+			this.folderFilter = folderFilter;
+			entries = Allscore.getHistory(songName, difficulty, folderFilter, this.difficultyName);
 		}
 		catch(e:Dynamic)
 		{
@@ -195,6 +230,11 @@ class ScoreHistorySubstate extends MusicBeatSubstate
 		deleteConfirmTxt.visible = false;
 		add(deleteConfirmTxt);
 
+		noticeTxt = new FlxText(0, FlxG.height - 34, FlxG.width, "", 14);
+		noticeTxt.setFormat(Paths.languageFont(), 14, FlxColor.fromRGB(255, 110, 110), CENTER);
+		noticeTxt.visible = false;
+		add(noticeTxt);
+
 		#if android
 		addVirtualPad(LEFT_FULL, SCORE_HISTORY_SUBSTATE);
 		addPadCamera();
@@ -214,7 +254,6 @@ class ScoreHistorySubstate extends MusicBeatSubstate
 		jellyPopIn(detailBG, 0.2);
 		jellyPopIn(graphBG, 0.25);
 
-		FlxTween.tween(graphNote, {alpha: 1}, 0.5, {ease: FlxEase.quartOut, startDelay: 0.35});
 		FlxTween.tween(instructionsTxt, {alpha: 1}, 0.4, {ease: FlxEase.quartOut, startDelay: 0.3});
 	}
 
@@ -237,6 +276,115 @@ class ScoreHistorySubstate extends MusicBeatSubstate
 		panel.alpha = 0.78;
 		return panel;
 		#end
+	}
+
+	/** Returns the next reusable label/value control, creating it only on the first pass. */
+	function acquireDetailText():FlxText
+	{
+		if (detailTextUsed < detailTextPool.length)
+		{
+			var pooled:FlxText = detailTextPool[detailTextUsed];
+			detailTextUsed++;
+			return pooled;
+		}
+
+		var txt:FlxText = new FlxText(0, 0, 0, "", 17);
+		txt.scrollFactor.set();
+		detailTextPool.push(txt);
+		detailGroup.add(txt);
+		detailTextUsed++;
+		return txt;
+	}
+
+	/** Hides controls beyond the current row count (without destroying them). */
+	function hideUnusedDetailTexts():Void
+	{
+		for (i in detailTextUsed...detailTextPool.length)
+		{
+			var txt:FlxText = detailTextPool[i];
+			txt.visible = false;
+			txt.alpha = 0;
+		}
+	}
+
+	/** Measures a label once per locale; the old path created and destroyed temp FlxTexts on every selection. */
+	function measureLabelWidth(label:String):Float
+	{
+		var key:String = label + ":";
+		if (labelWidthCache.exists(key)) return labelWidthCache.get(key);
+		var p:FlxText = new FlxText(0, 0, 0, key, 17);
+		p.setFormat(Paths.languageFont(), 17, FlxColor.WHITE, LEFT);
+		var w:Float = p.width;
+		p.destroy();
+		labelWidthCache.set(key, w);
+		return w;
+	}
+
+	function hideAllDetailTexts():Void
+	{
+		detailTextUsed = 0;
+		hideUnusedDetailTexts();
+	}
+
+	/** Destroys old row widgets before a real list rebuild (delete/refresh), cancelling their tweens first. */
+	function destroyGroupMembers<T:flixel.FlxBasic>(group:FlxTypedGroup<T>):Void
+	{
+		for (item in group.members)
+		{
+			if (item == null) continue;
+			FlxTween.cancelTweensOf(item);
+			item.destroy();
+		}
+		group.clear();
+	}
+
+	/** Cancels a pending debounced graph draw. */
+	function cancelGraphUpdate():Void
+	{
+		if (graphTimer != null)
+		{
+			graphTimer.cancel();
+			graphTimer = null;
+		}
+		graphPendingEntry = null;
+	}
+
+	function hideGraph():Void
+	{
+		if (graphTween != null)
+		{
+			graphTween.cancel();
+			graphTween = null;
+		}
+		graphNote.alpha = 0;
+		graphShownFor = null;
+	}
+
+	/**
+	 * Defers a scatter draw so that holding an arrow or sweeping the mouse across rows does not
+	 * rasterise every intermediate entry. The final selection is drawn once the selection settles.
+	 */
+	function scheduleGraph(e:ScoreEntry):Void
+	{
+		cancelGraphUpdate();
+		if (e == null)
+		{
+			hideGraph();
+			return;
+		}
+		if (e == graphShownFor) return;
+
+		hideGraph();
+		graphPendingEntry = e;
+		graphTimer = new FlxTimer().start(GRAPH_DEBOUNCE, function(_)
+		{
+			graphTimer = null;
+			var target:ScoreEntry = graphPendingEntry;
+			graphPendingEntry = null;
+			if (target == null) return;
+			if (curSelected < 0 || curSelected >= entries.length || entries[curSelected] != target) return;
+			updateGraph(target);
+		});
 	}
 
 	override function create()
@@ -338,11 +486,15 @@ class ScoreHistorySubstate extends MusicBeatSubstate
 
 	function refreshList()
 	{
-		dateListGroup.clear();
-		rowSubTexts.clear();
-		rowBGGroup.clear();
-		rowIconGroup.clear();
-		detailGroup.clear();
+		// clear() only unlinks members; destroy them so repeated refreshes do not strand text/sprites.
+		destroyGroupMembers(dateListGroup);
+		destroyGroupMembers(rowSubTexts);
+		destroyGroupMembers(rowBGGroup);
+		destroyGroupMembers(rowIconGroup);
+		cancelGraphUpdate();
+		hideAllDetailTexts();
+		hideGraph();
+		lastPaintedSelected = -1;
 		cancelDeleteConfirm();
 
 		if (emptyMsg != null)
@@ -362,7 +514,6 @@ class ScoreHistorySubstate extends MusicBeatSubstate
 			FlxTween.tween(emptyMsg, {alpha: 1}, 0.3);
 			selector.visible = false;
 			hideRatingIcon();
-			graphNote.alpha = 0;
 			return;
 		}
 
@@ -382,13 +533,13 @@ class ScoreHistorySubstate extends MusicBeatSubstate
 				FlxColor.fromRGBFloat(1, 1, 1, 0.06),
 				{thickness: 0, color: FlxColor.TRANSPARENT});
 			#end
-			rowBG.alpha = 0;
+			rowBG.alpha = 0.45;
 			rowBGGroup.add(rowBG);
 
 			var fullText = dateStr + "  " + timeStr + "  -  " + e.score + "pts";
 			var dateText = new FlxText(46, 0, 300, fullText, 15);
 			dateText.setFormat(Paths.languageFont(), 15, (i == curSelected) ? FlxColor.WHITE : FlxColor.fromRGB(180, 200, 210), LEFT);
-			dateText.alpha = 0;
+			dateText.alpha = 1;
 			dateListGroup.add(dateText);
 
 			// Detailed secondary line: accuracy / grade / FC / max combo / misses / replay marker
@@ -403,7 +554,7 @@ class ScoreHistorySubstate extends MusicBeatSubstate
 
 			var subText = new FlxText(46, 24, 300, subStr, 12);
 			subText.setFormat(Paths.languageFont(), 12, FlxColor.fromRGB(150, 165, 180), LEFT);
-			subText.alpha = 0;
+			subText.alpha = 1;
 			rowSubTexts.add(subText);
 
 			// Small rating icon on the right edge of the row
@@ -416,7 +567,7 @@ class ScoreHistorySubstate extends MusicBeatSubstate
 					icon.loadGraphic(Paths.image('freeplayr/$iconName'));
 					icon.setGraphicSize(26);
 					icon.updateHitbox();
-					icon.alpha = 0;
+					icon.alpha = 0.55;
 					rowIconGroup.add(icon);
 				}
 			}
@@ -430,34 +581,8 @@ class ScoreHistorySubstate extends MusicBeatSubstate
 		updateDetails();
 		updateSelectionColors();
 
-		for (i in 0...dateListGroup.members.length)
-		{
-			var item = dateListGroup.members[i];
-			item.alpha = 0;
-			item.x -= 8;
-			FlxTween.tween(item, {x: item.x + 8, alpha: 1}, 0.28, {startDelay: i * 0.04, ease: FlxEase.sineOut});
-		}
-		for (i in 0...rowSubTexts.members.length)
-		{
-			var item = rowSubTexts.members[i];
-			item.alpha = 0;
-			item.x -= 8;
-			FlxTween.tween(item, {x: item.x + 8, alpha: 1}, 0.28, {startDelay: i * 0.04, ease: FlxEase.sineOut});
-		}
-		for (i in 0...rowBGGroup.members.length)
-		{
-			var item = rowBGGroup.members[i];
-			item.alpha = 0;
-			var targetAlpha:Float = (i == curSelected) ? 1.0 : 0.45;
-			FlxTween.tween(item, {alpha: targetAlpha}, 0.3, {startDelay: i * 0.04, ease: FlxEase.sineOut});
-		}
-		for (i in 0...rowIconGroup.members.length)
-		{
-			var item = rowIconGroup.members[i];
-			item.alpha = 0;
-			var targetAlpha:Float = (i == curSelected) ? 1.0 : 0.55;
-			FlxTween.tween(item, {alpha: targetAlpha}, 0.3, {startDelay: i * 0.04, ease: FlxEase.sineOut});
-		}
+		// Rows use their final alphas directly. The old entrance pass allocated four tweens per
+		// history entry on every refresh, which made large histories visibly hitch.
 	}
 
 	function updateListPositions()
@@ -519,29 +644,43 @@ class ScoreHistorySubstate extends MusicBeatSubstate
 
 	function updateSelectionColors()
 	{
-		if (isEmpty) return;
-		for (i in 0...dateListGroup.members.length)
+		if (isEmpty)
 		{
-			var item = dateListGroup.members[i];
-			var selected:Bool = (i == curSelected);
-			item.color = selected ? FlxColor.WHITE : FlxColor.fromRGB(180, 200, 210);
-			if (i < rowSubTexts.members.length)
-				rowSubTexts.members[i].color = selected ? FlxColor.fromRGB(220, 235, 250) : FlxColor.fromRGB(150, 165, 180);
-			if (i < rowBGGroup.members.length)
-				rowBGGroup.members[i].alpha = selected ? 1.0 : 0.45;
-			if (i < rowIconGroup.members.length)
-				rowIconGroup.members[i].alpha = selected ? 1.0 : 0.55;
+			lastPaintedSelected = -1;
+			return;
 		}
+		var previous:Int = lastPaintedSelected;
+		lastPaintedSelected = curSelected;
+		if (previous == curSelected) return;
+		paintSelectionRow(previous, false);
+		paintSelectionRow(curSelected, true);
+	}
+
+	function paintSelectionRow(index:Int, selected:Bool):Void
+	{
+		if (index < 0 || index >= dateListGroup.members.length) return;
+		dateListGroup.members[index].color = selected ? FlxColor.WHITE : FlxColor.fromRGB(180, 200, 210);
+		if (index < rowSubTexts.members.length)
+			rowSubTexts.members[index].color = selected ? FlxColor.fromRGB(220, 235, 250) : FlxColor.fromRGB(150, 165, 180);
+		if (index < rowBGGroup.members.length)
+			rowBGGroup.members[index].alpha = selected ? 1.0 : 0.45;
+		if (index < rowIconGroup.members.length)
+			rowIconGroup.members[index].alpha = selected ? 1.0 : 0.55;
 	}
 
 	function updateDetails()
 	{
-		detailGroup.clear();
+		detailTextUsed = 0;
 		scoreAnimCompleted = false;
 		hideRatingIcon();
-		graphNote.alpha = 0;
 
-		if (isEmpty || curSelected < 0 || curSelected >= entries.length) return;
+		if (isEmpty || curSelected < 0 || curSelected >= entries.length)
+		{
+			hideAllDetailTexts();
+			cancelGraphUpdate();
+			hideGraph();
+			return;
+		}
 
 		var e = entries[curSelected];
 		var col1X:Float = 470;
@@ -551,11 +690,10 @@ class ScoreHistorySubstate extends MusicBeatSubstate
 
 		targetScore = e.score;
 		targetAccuracy = normalizeAccuracy(e.ratingPercent);
-		if (lastSelected != curSelected)
-		{
-			displayedScore = 0;
-			displayedAccuracy = 0;
-		}
+		// Show the saved values immediately. The old count-up restarted from zero on every selection
+		// and rewrote two FlxText texts every frame, regenerating their native textures continuously.
+		displayedScore = Int64Util.toFloat(targetScore);
+		displayedAccuracy = targetAccuracy;
 
 		// ---- Collect label/value pairs per column first (so we can measure label widths) ----
 		var rows1:Array<{label:String, value:String, color:FlxColor, size:Int}> = [];
@@ -567,16 +705,28 @@ class ScoreHistorySubstate extends MusicBeatSubstate
 		}
 
 		// -- Left column --
-		rows1.push(mk(Language.get("ScoreHistorySubstate.date", "Date"), e.date, FlxColor.WHITE));
+		var dateLabel:String = e.date;
+		if (Allscore.hasUnknownFolder(e))
+			dateLabel += " " + Language.get("ScoreHistorySubstate.legacyFolderUnknown", "(legacy mod unknown)");
+		rows1.push(mk(Language.get("ScoreHistorySubstate.date", "Date"), dateLabel, FlxColor.WHITE));
 		rows1.push(mk(Language.get("ScoreHistorySubstate.score", "Score"), Std.string(displayedScore), FlxColor.fromRGB(255, 215, 0), 20));
 		rows1.push(mk(Language.get("ScoreHistorySubstate.accuracy", "Accuracy"), Highscore.floorDecimal(displayedAccuracy, 2) + '%', FlxColor.WHITE, 18));
 		rows1.push(mk(Language.get("ScoreHistorySubstate.rating", "Grade"), e.ratingName, getGradeColor(e.ratingName)));
 		rows1.push(mk(Language.get("ScoreHistorySubstate.songRating", "Song Rating"), e.ratingFC, FlxColor.WHITE));
 		rows1.push(mk(Language.get("ScoreHistorySubstate.maxCombo", "Max Combo"), Std.string(e.maxCombo), FlxColor.WHITE));
 
-		var hasReplay = Allscore.hasReplayData(e);
-		rows1.push(mk(Language.get("ScoreHistorySubstate.replayData", "Replay"),
-			hasReplay ? Language.get("ScoreHistorySubstate.replayDataYes", "Available") : Language.get("ScoreHistorySubstate.replayDataNo", "Not Available"),
+		var replayStatus = Allscore.getReplayStatus(e);
+		var hasReplay:Bool = replayStatus.ok;
+		var replayLabel:String;
+		if (hasReplay)
+			replayLabel = Language.get("ScoreHistorySubstate.replayDataYes", "Available");
+		else if (replayStatus.reason == "too_large")
+			replayLabel = Language.get("ScoreHistorySubstate.replayDataTooLarge", "Too large");
+		else if (replayStatus.reason == "missing" || replayStatus.reason == "io_error")
+			replayLabel = Language.get("ScoreHistorySubstate.replayDataNo", "Not Available");
+		else
+			replayLabel = Language.get("ScoreHistorySubstate.replayDataDamaged", "Damaged");
+		rows1.push(mk(Language.get("ScoreHistorySubstate.replayData", "Replay"), replayLabel,
 			hasReplay ? FlxColor.GREEN : FlxColor.RED));
 
 		// Async judgement: recorded per run in details[31] (older scores have no such field, so the row is
@@ -651,20 +801,16 @@ class ScoreHistorySubstate extends MusicBeatSubstate
 		var col1LabelW:Float = 0;
 		for (r in rows1)
 		{
-			var p:FlxText = new FlxText(0, 0, 0, r.label + ":", 17);
-			p.setFormat(Paths.languageFont(), 17, FlxColor.WHITE, LEFT);
-			if (p.width > col1LabelW) col1LabelW = p.width;
-			p.destroy();
+			var w:Float = measureLabelWidth(r.label);
+			if (w > col1LabelW) col1LabelW = w;
 		}
 		if (col1LabelW > LABEL_CAP) col1LabelW = LABEL_CAP;
 
 		var col2LabelW:Float = 0;
 		for (r in rows2)
 		{
-			var p:FlxText = new FlxText(0, 0, 0, r.label + ":", 17);
-			p.setFormat(Paths.languageFont(), 17, FlxColor.WHITE, LEFT);
-			if (p.width > col2LabelW) col2LabelW = p.width;
-			p.destroy();
+			var w:Float = measureLabelWidth(r.label);
+			if (w > col2LabelW) col2LabelW = w;
 		}
 		if (col2LabelW > LABEL_CAP) col2LabelW = LABEL_CAP;
 
@@ -679,28 +825,30 @@ class ScoreHistorySubstate extends MusicBeatSubstate
 		var y:Float = startY;
 		for (r in rows1)
 		{
-			var labelOver:Bool = false;
-			{
-				var p:FlxText = new FlxText(0, 0, 0, r.label + ":", 17);
-				p.setFormat(Paths.languageFont(), 17, FlxColor.WHITE, LEFT);
-				labelOver = p.width > col1LabelW;
-				p.destroy();
-			}
+			var labelOver:Bool = measureLabelWidth(r.label) > col1LabelW;
 			var lh:Float = labelOver ? lineH * 2 : lineH;
 
-			var labelTxt = new FlxText(col1X, y, col1LabelW + 4, r.label + ":", 17);
+			var labelTxt:FlxText = acquireDetailText();
+			labelTxt.visible = true;
+			labelTxt.x = col1X;
+			labelTxt.y = y;
+			labelTxt.text = r.label + ":";
+			labelTxt.fieldWidth = col1LabelW + 4;
+			labelTxt.wordWrap = labelOver;
 			labelTxt.setFormat(Paths.languageFont(), 17, FlxColor.fromRGB(140, 150, 160), LEFT);
-			labelTxt.scrollFactor.set();
-			if (labelOver) labelTxt.textField.wordWrap = true;
-			labelTxt.alpha = 0;
-			detailGroup.add(labelTxt);
+			labelTxt.alpha = 1;
 
-			var valTxt = new FlxText(col1ValX, y, col1ValW, r.value, r.size);
-			valTxt.setFormat(Paths.languageFont(), r.size, r.color, LEFT);
+			var valTxt:FlxText = acquireDetailText();
+			valTxt.visible = true;
+			valTxt.x = col1ValX;
+			valTxt.y = y;
+			valTxt.text = r.value;
+			valTxt.fieldWidth = col1ValW;
 			// Never wrap a value: this font's line box is ~2.2x its size, so a wrapped second line would be
 			// drawn far below the row and over the next one (that was the judge/async collision).
 			// Shrink the size until the string fits the column instead.
-			valTxt.textField.wordWrap = false;
+			valTxt.wordWrap = false;
+			valTxt.setFormat(Paths.languageFont(), r.size, r.color, LEFT);
 			var rawW:Float = valTxt.textField.textWidth;
 			if (rawW > 0 && rawW > valTxt.width - 8)
 			{
@@ -708,12 +856,7 @@ class ScoreHistorySubstate extends MusicBeatSubstate
 				if (fitSize < 11) fitSize = 11;
 				valTxt.setFormat(Paths.languageFont(), fitSize, r.color, LEFT);
 			}
-			valTxt.scrollFactor.set();
-			valTxt.alpha = 0;
-			detailGroup.add(valTxt);
-
-			FlxTween.tween(labelTxt, {alpha: 1}, 0.2, {startDelay: gi * 0.03});
-			FlxTween.tween(valTxt, {alpha: 1}, 0.2, {startDelay: gi * 0.03});
+			valTxt.alpha = 1;
 
 			// Keep references for the live score/accuracy counters
 			if (gi == 1) scoreText = valTxt;
@@ -726,25 +869,27 @@ class ScoreHistorySubstate extends MusicBeatSubstate
 		y = startY;
 		for (r in rows2)
 		{
-			var labelOver:Bool = false;
-			{
-				var p:FlxText = new FlxText(0, 0, 0, r.label + ":", 17);
-				p.setFormat(Paths.languageFont(), 17, FlxColor.WHITE, LEFT);
-				labelOver = p.width > col2LabelW;
-				p.destroy();
-			}
+			var labelOver:Bool = measureLabelWidth(r.label) > col2LabelW;
 			var lh:Float = labelOver ? lineH * 2 : lineH;
 
-			var labelTxt = new FlxText(col2X, y, col2LabelW + 4, r.label + ":", 17);
+			var labelTxt:FlxText = acquireDetailText();
+			labelTxt.visible = true;
+			labelTxt.x = col2X;
+			labelTxt.y = y;
+			labelTxt.text = r.label + ":";
+			labelTxt.fieldWidth = col2LabelW + 4;
+			labelTxt.wordWrap = labelOver;
 			labelTxt.setFormat(Paths.languageFont(), 17, FlxColor.fromRGB(140, 150, 160), LEFT);
-			labelTxt.scrollFactor.set();
-			if (labelOver) labelTxt.textField.wordWrap = true;
-			labelTxt.alpha = 0;
-			detailGroup.add(labelTxt);
+			labelTxt.alpha = 1;
 
-			var valTxt = new FlxText(col2ValX, y, col2ValW, r.value, r.size);
+			var valTxt:FlxText = acquireDetailText();
+			valTxt.visible = true;
+			valTxt.x = col2ValX;
+			valTxt.y = y;
+			valTxt.text = r.value;
+			valTxt.fieldWidth = col2ValW;
+			valTxt.wordWrap = false;
 			valTxt.setFormat(Paths.languageFont(), r.size, r.color, LEFT);
-			valTxt.textField.wordWrap = false;
 			var rawW2:Float = valTxt.textField.textWidth;
 			if (rawW2 > 0 && rawW2 > valTxt.width - 8)
 			{
@@ -752,33 +897,42 @@ class ScoreHistorySubstate extends MusicBeatSubstate
 				if (fitSize2 < 11) fitSize2 = 11;
 				valTxt.setFormat(Paths.languageFont(), fitSize2, r.color, LEFT);
 			}
-			valTxt.scrollFactor.set();
-			valTxt.alpha = 0;
-			detailGroup.add(valTxt);
-
-			FlxTween.tween(labelTxt, {alpha: 1}, 0.2, {startDelay: gi * 0.03});
-			FlxTween.tween(valTxt, {alpha: 1}, 0.2, {startDelay: gi * 0.03});
+			valTxt.alpha = 1;
 			y += lh;
 			gi++;
 		}
 
-		updateGraph(e);
+		hideUnusedDetailTexts();
+		scheduleGraph(e);
 	}
 
 	function updateGraph(e:ScoreEntry)
 	{
-		if (e.details == null || e.details.length < 11) return;
+		if (graphTween != null)
+		{
+			graphTween.cancel();
+			graphTween = null;
+		}
+		if (e == null || e.details == null || e.details.length < 11)
+		{
+			hideGraph();
+			return;
+		}
 		var noteTime:Array<Float> = e.details[9];
 		var noteMs:Array<Float> = e.details[10];
 		var songLen:Float = e.details[2];
-		if (noteTime == null || noteMs == null || songLen <= 0) return;
+		if (noteTime == null || noteMs == null || songLen <= 0)
+		{
+			hideGraph();
+			return;
+		}
 
 		var sickWindow = ClientPrefs.data.sickWindow;
 		var goodWindow = ClientPrefs.data.goodWindow;
 		var badWindow = ClientPrefs.data.badWindow;
 		var marvelousWindow = ClientPrefs.data.marvelousWindow;
 		var hasMarvelous = ClientPrefs.data.marvelousRatings;
-		var safeZoneOffset:Float = (ClientPrefs.data.safeFrames / 60) * 1000;
+		var safeFrames:Float = ClientPrefs.data.safeFrames;
 
 		if (e.details != null && e.details.length > 24 && e.details[24] != null)
 		{
@@ -791,6 +945,17 @@ class ScoreHistorySubstate extends MusicBeatSubstate
 				badWindow = recTimings[3];
 			}
 		}
+		// The graph describes the recorded run, so use its own safe-zone/marvelous flags rather
+		// than whatever the player has selected now.
+		if (e.details.length > 23 && e.details[23] != null)
+		{
+			var recSafe:Float = Std.parseFloat(Std.string(e.details[23]));
+			if (!Math.isNaN(recSafe) && recSafe > 0) safeFrames = recSafe;
+		}
+		if (e.details.length > 25 && e.details[25] != null)
+			hasMarvelous = (e.details[25] == true || Std.string(e.details[25]).toLowerCase() == 'true');
+		var safeZoneOffset:Float = (safeFrames / 60) * 1000;
+		if (safeZoneOffset <= 0) safeZoneOffset = 1;
 
 		var drawW:Float = 800;
 		var drawH:Float = 140;
@@ -802,28 +967,33 @@ class ScoreHistorySubstate extends MusicBeatSubstate
 		{
 			// Use OpenFL Shape/Graphics + BitmapData to guarantee a clean canvas each time.
 			// FlxSpriteUtil keeps internal state that causes drawings to accumulate across calls.
-			var shape = new Shape();
+			if (graphShape == null) graphShape = new Shape();
+			var shape:Shape = graphShape;
 			var gfx = shape.graphics;
 			gfx.clear();
 
-			// Draw note dots
+			// Collect dots first so all notes of one colour share a single fill state. Doing
+			// beginFill/endFill per dot made the shape command list needlessly expensive.
+			graphX.resize(len);
+			graphY.resize(len);
+			graphColor.resize(len);
 			for (i in 0...len)
 			{
 				var msAbs = Math.abs(noteMs[i]);
-				var color:Int;
+				var colorIndex:Int;
 
 				if (hasMarvelous && msAbs <= marvelousWindow)
-					color = 0xFFFFD700;
+					colorIndex = 0;
 				else if (msAbs <= sickWindow)
-					color = 0xFF00FFFF;
+					colorIndex = 1;
 				else if (msAbs <= goodWindow)
-					color = 0xFF00FF00;
+					colorIndex = 2;
 				else if (msAbs <= badWindow)
-					color = 0xFFFF7F00;
+					colorIndex = 3;
 				else if (msAbs <= safeZoneOffset)
-					color = 0xFFFF5858;
+					colorIndex = 4;
 				else
-					color = 0xFFFF0000;
+					colorIndex = 5;
 
 				var timeFrac:Float = noteTime[i] / songLen;
 				if (timeFrac < 0) timeFrac = 0;
@@ -837,9 +1007,26 @@ class ScoreHistorySubstate extends MusicBeatSubstate
 				else
 					y = drawH * 0.5 + drawH * 0.5 * 0.9;
 
-				gfx.beginFill(color);
-				gfx.drawCircle(x, y, noteSize);
-				gfx.endFill();
+				graphX[i] = x;
+				graphY[i] = y;
+				graphColor[i] = colorIndex;
+			}
+
+			var palette:Array<Int> = [0xFFFFD700, 0xFF00FFFF, 0xFF00FF00, 0xFFFF7F00, 0xFFFF5858, 0xFFFF0000];
+			for (colorIndex in 0...palette.length)
+			{
+				var fillStarted:Bool = false;
+				for (i in 0...len)
+				{
+					if (graphColor[i] != colorIndex) continue;
+					if (!fillStarted)
+					{
+						gfx.beginFill(palette[colorIndex]);
+						fillStarted = true;
+					}
+					gfx.drawCircle(graphX[i], graphY[i], noteSize);
+				}
+				if (fillStarted) gfx.endFill();
 			}
 
 			// center line
@@ -895,17 +1082,29 @@ class ScoreHistorySubstate extends MusicBeatSubstate
 			gfx.moveTo(0, drawH - shitY);
 			gfx.lineTo(drawW, drawH - shitY);
 
-			// Render shape to bitmap and load into sprite (completely replaces old graphic)
-			var bmp = new BitmapData(Std.int(drawW), Std.int(drawH), true, 0x00000000);
+			// Redraw into the sprite's existing bitmap. Allocating a new BitmapData and calling
+			// loadGraphic() on every selection churned a new FlxGraphic/texture per row, which was
+			// the remaining per-selection memory growth. The canvas size never changes.
+			var bmp:BitmapData = graphNote.pixels;
+			if (bmp == null)
+			{
+				hideGraph();
+				return;
+			}
+			bmp.lock();
+			bmp.fillRect(new Rectangle(0, 0, drawW, drawH), 0x00000000);
+			bmp.unlock();
 			bmp.draw(shape);
-			graphNote.loadGraphic(bmp);
-
-			FlxTween.tween(graphNote, {alpha: 1}, 0.25);
+			graphNote.dirty = true;
+			graphShownFor = e;
+			graphTween = FlxTween.tween(graphNote, {alpha: 1}, 0.25, {
+				onComplete: function(_) { graphTween = null; }
+			});
 		}
 		catch(e:Dynamic)
 		{
 			TraceManager.error('trace.scoreHistory.renderGraph', 'ScoreHistorySubstate - Failed to render graph: {}', [e]);
-			graphNote.alpha = 0;
+			hideGraph();
 		}
 	}
 
@@ -961,72 +1160,25 @@ class ScoreHistorySubstate extends MusicBeatSubstate
 		try
 		{
 			#if sys
-			// Convert the stored replay data back to FrameSave and write a temp file
-			var frames:Array<FrameSave> = [];
-			if (entry.replayData != null)
+			var replayPath:String = Allscore.prepareReplayFile(entry);
+			if (replayPath == null)
 			{
-				frames = Replay.dynamicToFrames(entry.replayData);
+				CoolUtil.traceMsg('trace.scoreHistory.playReplay', 'Cannot play replay: replay data is missing or damaged.', []);
+				showNotice(getReplayFailureText(Allscore.getReplayStatus(entry).reason));
+				return;
 			}
-			Replay.dbgLog('[DEBUG-rpl] playReplay frames=' + frames.length + ' song=' + entry.songName + ' diff=' + entry.difficulty);
-
-			// Build the StateRecord
-			var details:Array<Dynamic> = entry.details;
-			var stateRecord:StateRecord = {
-				songName: Paths.formatToSongPath(entry.songName),
-				difficulty: entry.difficulty,
-				playDate: entry.date,
-				songLength: details != null && details.length > 2 ? details[2] : 0,
-				songSpeed: entry.songSpeed,
-				playbackRate: entry.playbackRate,
-				healthGain: details != null && details.length > 13 ? details[13] : 1,
-				healthLoss: details != null && details.length > 14 ? details[14] : 1,
-				cpuControlled: details != null && details.length > 15 ? details[15] : false,
-				practiceMode: details != null && details.length > 16 ? details[16] : false,
-				instakillOnMiss: details != null && details.length > 17 ? details[17] : false,
-				songScore: entry.score,
-				ratingPercent: entry.ratingPercent,
-				ratingFC: entry.ratingFC,
-				songHits: details != null && details.length > 3 ? Int64Util.fromJson(details[3]) : 0,
-				highestCombo: entry.maxCombo,
-				songMisses: entry.misses,
-				sicks: entry.sicks,
-				goods: entry.goods,
-				bads: entry.bads,
-				shits: entry.shits,
-				noteTime: details != null && details.length > 9 ? details[9] : [],
-				noteMs: details != null && details.length > 10 ? details[10] : [],
-				songSpeedType: entry.songSpeedType,
-				sickWindow: details != null && details.length > 20 ? details[20] : 45,
-				goodWindow: details != null && details.length > 21 ? details[21] : 90,
-				badWindow: details != null && details.length > 22 ? details[22] : 135,
-				safeFrames: details != null && details.length > 23 ? details[23] : 10,
-				judgementTimings: details != null && details.length > 24 && details[24] != null ? details[24] : null,
-				judgementPreset: details != null && details.length > 26 && details[26] != null ? details[26] : null,
-				marvelousRatings: details != null && details.length > 25 && details[25] != null ? details[25] : null,
-				marvelousWindow: details != null && details.length > 30 && details[30] != null ? details[30] : null,
-				// osu! tail judgement / judgement feel: force-restored from the score details
-				//osuTailJudgement: details != null && details.length > 27 && details[27] != null ? details[27] : null,
-				ratingOffset: details != null && details.length > 28 && details[28] != null ? details[28] : null,
-				guitarHeroSustains: details != null && details.length > 29 && details[29] != null ? details[29] : null,
-				asyncJudge: details != null && details.length > 31 && details[31] != null ? details[31] : null,
-				replayVersion: 2
-			};
-
-			// Write the temporary replay file
-			var tempDir:String = CoolUtil.getReplayTempDir();
-			SUtil.mkDirs(tempDir);
-			var tempPath:String = tempDir + 'replay_temp.rsd';
-			Replay.saveToFile(frames, stateRecord, tempPath);
-			Replay.preparedPath = tempPath;
-			Replay.dbgLog('[DEBUG-rpl] playReplay wrote temp=' + tempPath);
+			Replay.preparedPath = replayPath;
 			#end
 
+			// The stored index is only a snapshot of the old difficulty list. Resolve the chart
+			// from the recorded name so reordering custom difficulties cannot load the wrong chart.
+			var replayDifficulty:Int = ScoreQueryRules.resolveDifficultyIndex(CoolUtil.difficulties, entry.difficultyName, entry.difficulty);
 			PlayState.replayMode = true;
 			PlayState.isStoryMode = false;
-			PlayState.storyDifficulty = entry.difficulty;
-			PauseSubState.entries = entry;
+			PlayState.storyDifficulty = replayDifficulty;
+			PauseSubState.entries = Allscore.lightEntryForPlayback(entry);
 			var songLowercase:String = Paths.formatToSongPath(entry.songName);
-			var poop:String = Highscore.formatSong(songLowercase, entry.difficulty);
+			var poop:String = Highscore.formatSong(songLowercase, replayDifficulty);
 
 			// Locate by the mod folder stored with the score/replay first; old saves have no folder and
 			// fall back to the mod directory of the song currently selected in Freeplay.
@@ -1060,6 +1212,7 @@ class ScoreHistorySubstate extends MusicBeatSubstate
 				PlayState.replayMode = false;
 				Replay.dbgLog('[DEBUG-rpl] playReplay chart missing/corrupt: ' + Std.string(e));
 				CoolUtil.traceMsg('trace.scoreHistory.playReplay', 'Cannot play replay: chart file not found or corrupted ({}).', [poop]);
+				showNotice(Language.get("ScoreHistorySubstate.chartMissing", "Chart file not found or damaged"));
 				return;
 			}
 			// prevModDir is intentionally not restored: PlayState still resolves audio/images through that mod folder.
@@ -1074,6 +1227,7 @@ class ScoreHistorySubstate extends MusicBeatSubstate
 		{
 			Replay.dbgLog('[DEBUG-rpl] playReplay EXCEPTION: ' + Std.string(e));
 			TraceManager.error('trace.scoreHistory.playReplay', 'ScoreHistorySubstate - Failed to play replay: {}', [e]);
+			showNotice(Language.get("ScoreHistorySubstate.replayUnavailable", "Replay is missing or damaged"));
 		}
 	}
 
@@ -1082,39 +1236,11 @@ class ScoreHistorySubstate extends MusicBeatSubstate
 		super.update(elapsed);
 		FreeplayState.instance.canInput = false;
 
-		if (scoreText != null && accuracyText != null && !isEmpty)
+		if (!scoreAnimCompleted && scoreText != null && accuracyText != null && !isEmpty)
 		{
-			var targetScoreF:Float = Int64Util.toFloat(targetScore);
-		if (Math.abs(displayedScore - targetScoreF) > 10)
-		{
-		displayedScore = Math.floor(FlxMath.lerp(displayedScore, targetScoreF, CoolUtil.boundTo(elapsed * 24, 0, 1)));
-		scoreText.text = haxe.Int64.toStr(haxe.Int64.fromFloat(Math.floor(displayedScore)));
-		}
-		else if (displayedScore != targetScoreF)
-		{
-		displayedScore = targetScoreF;
-		scoreText.text = haxe.Int64.toStr(haxe.Int64.fromFloat(Math.floor(displayedScore)));
-		}
-
-			if (Math.abs(displayedAccuracy - targetAccuracy) > 0.01)
-			{
-				displayedAccuracy = FlxMath.lerp(displayedAccuracy, targetAccuracy, CoolUtil.boundTo(elapsed * 12, 0, 1));
-				accuracyText.text = Highscore.floorDecimal(displayedAccuracy, 2) + '%';
-			}
-			else if (displayedAccuracy != targetAccuracy)
-			{
-				displayedAccuracy = targetAccuracy;
-				accuracyText.text = Highscore.floorDecimal(displayedAccuracy, 2) + '%';
-			}
-
-			if (!scoreAnimCompleted && displayedScore == Int64Util.toFloat(targetScore) && Math.abs(displayedAccuracy - targetAccuracy) <= 0.01)
-			{
-			if (scoreText != null)
-				scoreText.text = haxe.Int64.toStr(targetScore);
-				scoreAnimCompleted = true;
-				if (curSelected >= 0 && curSelected < entries.length)
-					showRatingIcon(entries[curSelected]);
-			}
+			scoreAnimCompleted = true;
+			if (curSelected >= 0 && curSelected < entries.length)
+				showRatingIcon(entries[curSelected]);
 		}
 
 		if (!isEmpty && selector.visible)
@@ -1144,7 +1270,8 @@ class ScoreHistorySubstate extends MusicBeatSubstate
 		{
 			var selected = entries[curSelected];
 			if (selected == null) return;
-			var hasReplay = Allscore.hasReplayData(selected);
+			var replayStatus = Allscore.getReplayStatus(selected);
+			var hasReplay:Bool = replayStatus.ok;
 
 			if (hasReplay)
 			{
@@ -1155,6 +1282,7 @@ class ScoreHistorySubstate extends MusicBeatSubstate
 			}
 			else
 			{
+				showNotice(getReplayFailureText(replayStatus.reason));
 				var origX = detailBG.x;
 				FlxTween.tween(detailBG, {x: origX - 5}, 0.05, {
 					onComplete: function(_) {
@@ -1225,10 +1353,12 @@ class ScoreHistorySubstate extends MusicBeatSubstate
 					var selected = entries[curSelected];
 					if (selected != null)
 					{
-						if (Allscore.hasReplayData(selected))
+						var status = Allscore.getReplayStatus(selected);
+						if (status.ok)
 							playReplay(selected);
 						else
 						{
+							showNotice(getReplayFailureText(status.reason));
 							var origX = detailBG.x;
 							FlxTween.tween(detailBG, {x: origX - 5}, 0.05, {
 								onComplete: function(_)
@@ -1269,6 +1399,34 @@ class ScoreHistorySubstate extends MusicBeatSubstate
 		deleteConfirmTimer = new FlxTimer().start(2.5, function(_) cancelDeleteConfirm());
 	}
 
+	/** Player-facing text for a failed replay open; oversize keeps the file and must say so. */
+	function getReplayFailureText(reason:String):String
+	{
+		if (reason == "too_large")
+			return Language.get("ScoreHistorySubstate.replayTooLargeNotice",
+				"Replay is too large for built-in playback; the file was kept");
+		return Language.get("ScoreHistorySubstate.replayUnavailable", "Replay is missing or damaged");
+	}
+
+	/** Transient player-visible failure status (never a silent log-only failure). */
+	function showNotice(text:String, ?color:FlxColor):Void
+	{
+		if (noticeTxt == null) return;
+		if (noticeTimer != null)
+		{
+			noticeTimer.cancel();
+			noticeTimer = null;
+		}
+		noticeTxt.text = text;
+		noticeTxt.color = color != null ? color : FlxColor.fromRGB(255, 110, 110);
+		noticeTxt.visible = true;
+		noticeTimer = new FlxTimer().start(2.2, function(_)
+		{
+			if (noticeTxt != null) noticeTxt.visible = false;
+			noticeTimer = null;
+		});
+	}
+
 	function cancelDeleteConfirm():Void
 	{
 		deleteConfirmPending = false;
@@ -1285,8 +1443,19 @@ class ScoreHistorySubstate extends MusicBeatSubstate
 	{
 		cancelDeleteConfirm();
 		FlxG.sound.play(Paths.sound('cancelMenu'));
-		Allscore.deleteEntry(songName, difficulty, curSelected);
-		entries = Allscore.getHistory(songName, difficulty);
+		var selected:ScoreEntry = (curSelected >= 0 && curSelected < entries.length) ? entries[curSelected] : null;
+		if (selected != null && selected.filePath != null && selected.filePath.length > 0)
+		{
+			// A successful delete only removes this one file; no need to re-read/decrypt every
+			// remaining replay in the directory just to refresh the list.
+			if (Allscore.deleteEntryByFilePath(selected.filePath)) entries.splice(curSelected, 1);
+			else entries = Allscore.getHistory(songName, difficulty, folderFilter, difficultyName);
+		}
+		else
+		{
+			Allscore.deleteEntry(songName, difficulty, curSelected, folderFilter, difficultyName);
+			entries = Allscore.getHistory(songName, difficulty, folderFilter, difficultyName);
+		}
 
 		if (entries.length == 0) curSelected = 0;
 		else
@@ -1334,6 +1503,23 @@ class ScoreHistorySubstate extends MusicBeatSubstate
 
 	override function destroy():Void
 	{
+		cancelGraphUpdate();
+		hideGraph();
+		if (ratingIconTween != null)
+		{
+			ratingIconTween.cancel();
+			ratingIconTween = null;
+		}
+		if (deleteConfirmTimer != null)
+		{
+			deleteConfirmTimer.cancel();
+			deleteConfirmTimer = null;
+		}
+		if (noticeTimer != null)
+		{
+			noticeTimer.cancel();
+			noticeTimer = null;
+		}
 		restoreBackdrop();
 		if (listCam != null && FlxG.cameras.list.indexOf(listCam) != -1)
 			FlxG.cameras.remove(listCam, true);

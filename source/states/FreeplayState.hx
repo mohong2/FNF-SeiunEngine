@@ -1216,7 +1216,7 @@ class FreeplayState extends SeiunMenuState
 		{
 			canInput = false;
 			persistentUpdate = false;
-    		openSubState(new ScoreHistorySubstate(getCurrentSong().songName, curDifficulty));
+			openSubState(new ScoreHistorySubstate(getCurrentSong().songName, curDifficulty, CoolUtil.difficulties[curDifficulty]));
 		}
 		else if(multiFileToggle && canInput)
 		{

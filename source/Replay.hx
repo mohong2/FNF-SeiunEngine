@@ -41,6 +41,14 @@ typedef FrameSave = {
 	 * late at the frame boundary. Frames recorded without the option simply lack the field.
 	 */
 	@:optional var pressTimes:Array<Float>;
+	/**
+	 * Lane-level input recorded at the source (keyboard, touch, gamepad). Playback prefers these over
+	 * resolving pressKey names against the player's current bindings, so a later rebind cannot move
+	 * old inputs to another lane. pressKey/releaseKey remain for script key queries.
+	 */
+	@:optional var pressLane:Array<Int>;
+	@:optional var releaseLane:Array<Int>;
+	@:optional var heldLanes:Array<Bool>;
 }
 
 typedef StateRecord = {
@@ -113,19 +121,32 @@ typedef StateRecord = {
 	var replayVersion:Int;
 	/** Multi-key: key count while recording (mania+1, used to validate the replay). */
 	@:optional var mania:Int;
+	/** Whether the recorded local player was on the dad/opponent side (online rooms can assign either side). */
+	@:optional var opponentMode:Bool;
 }
 
 class Replay extends FlxBasic
 {
-	/** Temporary debug log (for replay load/playback issues; can be removed once diagnosed). */
-	public static function dbgLog(msg:String):Void
+	/**
+	 * Optional replay diagnostics, disabled by default.
+	 *
+	 * Every call used to read the whole file and rewrite it with one extra line; playback also
+	 * called it every 120 frames. That is O(n²) I/O on the main thread and left replay_debug.log
+	 * growing in the working directory. Build with `-D REPLAY_DEBUG_LOG` to enable it; the file is
+	 * then appended (not rewritten) and truncated once it exceeds a bounded size.
+	 */
+	public static inline function dbgLog(msg:String):Void
 	{
-		#if sys
+		#if (sys && REPLAY_DEBUG_LOG)
 		try
 		{
 			var path:String = 'replay_debug.log';
-			var old:String = sys.FileSystem.exists(path) ? sys.io.File.getContent(path) : '';
-			sys.io.File.saveContent(path, old + msg + '\n');
+			var maxBytes:Int = 2 * 1024 * 1024;
+			if (sys.FileSystem.exists(path) && sys.FileSystem.stat(path).size > maxBytes)
+				sys.io.File.saveContent(path, '');
+			var out = sys.io.File.append(path, false);
+			out.writeString(msg + '\n');
+			out.close();
 		}
 		catch (e:Dynamic) {}
 		#end
@@ -147,6 +168,61 @@ class Replay extends FlxBasic
 	 * "tick changed" is equivalent to "some key state may have changed" for the recording pipeline.
 	 */
 	public static var inputTick:Int = 0;
+
+	/** Settings temporarily forced by the replay currently being watched; restored on leaving PlayState. */
+	private static var _prefsSnapshot:Null<{
+		sickWindow:Int,
+		goodWindow:Int,
+		badWindow:Int,
+		safeFrames:Float,
+		judgementTimings:Array<Int>,
+		judgementPreset:String,
+		marvelousRatings:Bool,
+		marvelousWindow:Int,
+		ratingOffset:Int,
+		guitarHeroSustains:Bool
+	}> = null;
+
+	public static inline function isPlaybackPrefsActive():Bool
+	{
+		return _prefsSnapshot != null;
+	}
+
+	private static function snapshotPlaybackPrefs():Void
+	{
+		if (_prefsSnapshot != null) return;
+		_prefsSnapshot = {
+			sickWindow: ClientPrefs.data.sickWindow,
+			goodWindow: ClientPrefs.data.goodWindow,
+			badWindow: ClientPrefs.data.badWindow,
+			safeFrames: ClientPrefs.data.safeFrames,
+			judgementTimings: ClientPrefs.data.judgementTimings != null ? ClientPrefs.data.judgementTimings.copy() : null,
+			judgementPreset: ClientPrefs.data.judgementPreset,
+			marvelousRatings: ClientPrefs.data.marvelousRatings,
+			marvelousWindow: ClientPrefs.data.marvelousWindow,
+			ratingOffset: ClientPrefs.data.ratingOffset,
+			guitarHeroSustains: ClientPrefs.data.guitarHeroSustains
+		};
+	}
+
+	/** Restores the player's own judgement settings after a replay, so they never leak into later runs. */
+	public static function restorePlaybackPrefs():Void
+	{
+		if (_prefsSnapshot == null) return;
+		var saved = _prefsSnapshot;
+		var data = ClientPrefs.data;
+		data.sickWindow = saved.sickWindow;
+		data.goodWindow = saved.goodWindow;
+		data.badWindow = saved.badWindow;
+		data.safeFrames = saved.safeFrames;
+		data.judgementTimings = saved.judgementTimings != null ? saved.judgementTimings.copy() : null;
+		data.judgementPreset = saved.judgementPreset;
+		data.marvelousRatings = saved.marvelousRatings;
+		data.marvelousWindow = saved.marvelousWindow;
+		data.ratingOffset = saved.ratingOffset;
+		data.guitarHeroSustains = saved.guitarHeroSustains;
+		_prefsSnapshot = null;
+	}
 
 	/** Bumps inputTick. Cheap enough to call from every key event; see inputTick. */
 	public static inline function notifyInput():Void
@@ -171,9 +247,14 @@ class Replay extends FlxBasic
 
 	/** Keys currently held (maintained during playback). */
 	private var keysHeld:Map<FlxKey, Bool> = new Map<FlxKey, Bool>();
+	/** Lane state used by playback when the replay carries stable lane input. */
+	private var laneHeld:Array<Bool> = [];
 
 	/** FlxKey -> lane index map. */
 	private var keyToLane:Map<FlxKey, Int> = null;
+
+	/** Local .rsd schema written by this build (envelope + checksum + lane input). */
+	public static inline var CURRENT_REPLAY_VERSION:Int = ReplayIntegrity.FORMAT_VERSION;
 
 	/** All FlxKey values (iterated directly while recording; key names are resolved only on press/release). */
 	private static var cachedKeyList:Array<FlxKey> = null;
@@ -208,6 +289,8 @@ class Replay extends FlxBasic
 	public var recordedAsyncJudge:Null<Bool> = null;
 	/** Whether the loaded frames carry per-lane press times (see FrameSave.pressTimes). */
 	public var hasRecordedPressTimes(default, null):Bool = false;
+	/** Whether the loaded frames carry stable lane input (new recordings). */
+	public var hasRecordedLanes(default, null):Bool = false;
 
 	/** Replay.update() call counter; tells the async handoff which frame belongs to the current update. */
 	private var updateSerial:Int = 0;
@@ -254,15 +337,20 @@ class Replay extends FlxBasic
 		frameData = [];
 		keysHeld = new Map<FlxKey, Bool>();
 		pendingJudgments = [];
+		_pendingPressKeys.resize(0);
+		_pendingReleaseKeys.resize(0);
+		_pendingPressLanes.resize(0);
+		_pendingReleaseLanes.resize(0);
 		resetSimState();
 		lastRecordedSongSpeed = PlayState.instance != null ? PlayState.instance.songSpeed : 1;
 		lastRecordedPlaybackRate = PlayState.instance != null ? PlayState.instance.playbackRate : 1;
 		lastFrameCount = 0;
-		replayVersion = 1;
+		replayVersion = ClientPrefs.data.saveReplayData ? CURRENT_REPLAY_VERSION : 1;
 		replayTime = 0;
 		lastReplayTimeForResync = Math.NaN;
 		recordedAsyncJudge = null;
 		hasRecordedPressTimes = false;
+		hasRecordedLanes = false;
 		lastCaptureSerial = -1;
 		// Start from the current tick: the first update() must not see a stale value and scan.
 		_lastInputTick = Replay.inputTick;
@@ -341,7 +429,17 @@ class Replay extends FlxBasic
 		}
 		try
 		{
-			var json:Dynamic = parseReplayJson(File.getContent(path));
+			// Integrity must be established before reading frames into memory. The old path parsed
+			// any JSON and let structural problems surface later as a silent mis-sync.
+			var read = ReplayIntegrity.readFileVerified(path);
+			if (!read.result.ok)
+			{
+				Replay.dbgLog('[DEBUG-rpl] loadFromFile rejected: ' + read.result.reason);
+				CoolUtil.traceMsg('trace.errReplayLoad', 'Failed to load replay: {}', [read.result.reason]);
+				frameData = [];
+				return;
+			}
+			var json:Dynamic = parseReplayJson(read.content);
 			if (json == null)
 			{
 				Replay.dbgLog('[DEBUG-rpl] loadFromFile: JSON unparseable');
@@ -369,17 +467,16 @@ class Replay extends FlxBasic
 		#end
 	}
 
-	/** Recomputes hasRecordedPressTimes for the loaded frames (cheap: stops at the first frame that has them). */
+	/** Recomputes which optional data the loaded frames carry (stops once both flags are known). */
 	private function refreshPressTimeFlag():Void
 	{
 		hasRecordedPressTimes = false;
+		hasRecordedLanes = false;
 		for (f in frameData)
 		{
-			if (f.pressTimes != null)
-			{
-				hasRecordedPressTimes = true;
-				return;
-			}
+			if (f.pressTimes != null) hasRecordedPressTimes = true;
+			if (f.pressLane != null || f.releaseLane != null || f.heldLanes != null) hasRecordedLanes = true;
+			if (hasRecordedPressTimes && hasRecordedLanes) return;
 		}
 	}
 
@@ -390,6 +487,7 @@ class Replay extends FlxBasic
 		simJustPressed.clear();
 		simJustReleased.clear();
 		simKnownKeys.clear();
+		laneHeld = [];
 	}
 
 	// ======================== replay key simulation (script API) ========================
@@ -452,6 +550,7 @@ class Replay extends FlxBasic
 	{
 		var ps = PlayState.instance;
 		if (ps == null) return;
+		snapshotPlaybackPrefs();
 
 		// Remember the judgement feel before restoring, so a mismatch can be reported
 		var prevSick:Int = ClientPrefs.data.sickWindow;
@@ -475,6 +574,9 @@ class Replay extends FlxBasic
 		if (stateRecord.instakillOnMiss != null) ps.instakillOnMiss = toBool(stateRecord.instakillOnMiss);
 		if (stateRecord.cpuControlled != null) ps.cpuControlled = toBool(stateRecord.cpuControlled);
 		if (stateRecord.practiceMode != null) ps.practiceMode = toBool(stateRecord.practiceMode);
+		// This runs before generateSong(), so the chart's note sides and the local player side
+		// are restored together. Required for replays recorded from the dad side in online rooms.
+		if (stateRecord.opponentMode != null) ps.playOpponent = toBool(stateRecord.opponentMode);
 		if (stateRecord.songSpeedType != null) ps.songSpeedType = Std.string(stateRecord.songSpeedType);
 		if (stateRecord.sickWindow != null) ClientPrefs.data.sickWindow = Std.int(toFloat(stateRecord.sickWindow, ClientPrefs.data.sickWindow));
 		if (stateRecord.goodWindow != null) ClientPrefs.data.goodWindow = Std.int(toFloat(stateRecord.goodWindow, ClientPrefs.data.goodWindow));
@@ -643,8 +745,9 @@ class Replay extends FlxBasic
 			asyncJudge: ClientPrefs.data.asyncJudge,
 			engineCompat: backend.CompatEngine.current(),
 			autoCompat: ClientPrefs.data.compatEngine == backend.CompatEngine.AUTO,
-			replayVersion: ClientPrefs.data.saveReplayData ? 2 : 1,
-			mania: PlayState.mania
+			replayVersion: ClientPrefs.data.saveReplayData ? CURRENT_REPLAY_VERSION : 1,
+			mania: PlayState.mania,
+			opponentMode: ps.playOpponent
 		};
 	}
 
@@ -671,6 +774,8 @@ class Replay extends FlxBasic
 		{
 			_pendingPressKeys.resize(0);
 			_pendingReleaseKeys.resize(0);
+			_pendingPressLanes.resize(0);
+			_pendingReleaseLanes.resize(0);
 			return;
 		}
 
@@ -696,17 +801,68 @@ class Replay extends FlxBasic
 
 		if (hasChanges)
 		{
-			var frame:FrameSave = captureFrame();
-			if (ClientPrefs.data.saveReplayData && pendingJudgments.length > 0)
-			{
-				frame.noteJudgments = pendingJudgments.copy();
-				pendingJudgments = [];
-			}
-			frameData.push(frame);
-			lastCaptureSerial = updateSerial;
-			lastRecordedSongSpeed = ps.songSpeed;
-			lastRecordedPlaybackRate = ps.playbackRate;
+			captureAndPushFrame();
 		}
+	}
+
+	/** Captures this update's frame (keyboard/judgement/speed changes) and appends it once. */
+	private function captureAndPushFrame():FrameSave
+	{
+		var frame:FrameSave = captureFrame();
+		if (ClientPrefs.data.saveReplayData && pendingJudgments.length > 0)
+		{
+			frame.noteJudgments = pendingJudgments.copy();
+			pendingJudgments = [];
+		}
+		frameData.push(frame);
+		lastCaptureSerial = updateSerial;
+		var ps = PlayState.instance;
+		lastRecordedSongSpeed = ps != null ? ps.songSpeed : 1;
+		lastRecordedPlaybackRate = ps != null ? ps.playbackRate : 1;
+		return frame;
+	}
+
+	/**
+	 * Called once per gameplay frame from PlayState.keysCheck with the lane state it actually used.
+	 * This is what captures gamepad input and multi-bound keys; touch/keyboard lane names captured
+	 * earlier in the update are merged rather than replaced.
+	 */
+	public function recordLaneState(holdLanes:Array<Bool>, pressLanes:Array<Bool>, releaseLanes:Array<Bool>):Void
+	{
+		if (!isRecording || !ClientPrefs.data.saveReplayData) return;
+		ensureLaneMap();
+		if (laneCount <= 0) return;
+
+		var anyEvent:Bool = false;
+		for (i in 0...laneCount)
+		{
+			if ((pressLanes != null && i < pressLanes.length && pressLanes[i])
+				|| (releaseLanes != null && i < releaseLanes.length && releaseLanes[i]))
+			{
+				anyEvent = true;
+				break;
+			}
+		}
+		var hasFrame:Bool = lastCaptureSerial == updateSerial && frameData.length > 0;
+		if (!anyEvent && !hasFrame) return;
+
+		var frame:FrameSave = hasFrame ? frameData[frameData.length - 1] : captureAndPushFrame();
+		var pLanes:Array<Int> = frame.pressLane != null ? frame.pressLane : [];
+		var rLanes:Array<Int> = frame.releaseLane != null ? frame.releaseLane : [];
+		for (i in 0...laneCount)
+		{
+			if (pressLanes != null && i < pressLanes.length && pressLanes[i] && pLanes.indexOf(i) < 0) pLanes.push(i);
+			if (releaseLanes != null && i < releaseLanes.length && releaseLanes[i] && rLanes.indexOf(i) < 0) rLanes.push(i);
+		}
+		frame.pressLane = pLanes;
+		frame.releaseLane = rLanes;
+
+		if (frame.heldLanes == null) frame.heldLanes = [];
+		var held:Array<Bool> = frame.heldLanes;
+		if (held.length != laneCount) held.resize(laneCount);
+		for (i in 0...laneCount)
+			held[i] = holdLanes != null && i < holdLanes.length && holdLanes[i];
+		frame.heldLanes = held;
 	}
 
 	/** Records a note judgement (for high-precision replay). */
@@ -781,6 +937,24 @@ class Replay extends FlxBasic
 				releaseKey.push(keyName);
 		}
 		_pendingReleaseKeys.resize(0);
+		var pressLane:Array<Int> = [];
+		var releaseLane:Array<Int> = [];
+		for (keyName in pressKey)
+		{
+			var lane:Int = laneForKeyName(keyName);
+			if (lane >= 0 && pressLane.indexOf(lane) < 0) pressLane.push(lane);
+		}
+		for (keyName in releaseKey)
+		{
+			var lane:Int = laneForKeyName(keyName);
+			if (lane >= 0 && releaseLane.indexOf(lane) < 0) releaseLane.push(lane);
+		}
+		for (lane in _pendingPressLanes)
+			if (lane >= 0 && lane < laneCount && pressLane.indexOf(lane) < 0) pressLane.push(lane);
+		_pendingPressLanes.resize(0);
+		for (lane in _pendingReleaseLanes)
+			if (lane >= 0 && lane < laneCount && releaseLane.indexOf(lane) < 0) releaseLane.push(lane);
+		_pendingReleaseLanes.resize(0);
 
 		var ps = PlayState.instance;
 		return {
@@ -788,13 +962,24 @@ class Replay extends FlxBasic
 			songSpeed: ps != null ? ps.songSpeed : 1,
 			playbackRate: ps != null ? ps.playbackRate : 1,
 			pressKey: pressKey,
-			releaseKey: releaseKey
+			releaseKey: releaseKey,
+			pressLane: pressLane,
+			releaseLane: releaseLane
 		};
+	}
+
+	private function laneForKeyName(keyName:String):Int
+	{
+		var flxKey:FlxKey = FlxKey.fromString(keyName);
+		var lane:Null<Int> = keyToLane.get(flxKey);
+		return lane != null ? lane : -1;
 	}
 
 	// ---- recording entry points used by the Android controls (no keyboard simulation, so Controls does not double-judge) ----
 	private var _pendingPressKeys:Array<String> = [];
 	private var _pendingReleaseKeys:Array<String> = [];
+	private var _pendingPressLanes:Array<Int> = [];
+	private var _pendingReleaseLanes:Array<Int> = [];
 
 	/** Called by the Android controls (hitbox / virtual pad) to record a key press. */
 	public function recordPress(keyName:String):Void
@@ -812,6 +997,33 @@ class Replay extends FlxBasic
 		Replay.inputTick++;
 		if (_pendingReleaseKeys.indexOf(keyName) < 0)
 			_pendingReleaseKeys.push(keyName);
+	}
+
+	/** Touch lanes above 4K have no key name; remember the lane itself. */
+	public function recordLanePress(lane:Int):Void
+	{
+		if (!isRecording) return;
+		Replay.inputTick++;
+		if (lane >= 0 && _pendingPressLanes.indexOf(lane) < 0) _pendingPressLanes.push(lane);
+	}
+
+	public function recordLaneRelease(lane:Int):Void
+	{
+		if (!isRecording) return;
+		Replay.inputTick++;
+		if (lane >= 0 && _pendingReleaseLanes.indexOf(lane) < 0) _pendingReleaseLanes.push(lane);
+	}
+
+	public static function notifyLanePress(lane:Int):Void
+	{
+		var ps = PlayState.instance;
+		if (ps != null && ps.replayExam != null && ps.replayExam.isRecording) ps.replayExam.recordLanePress(lane);
+	}
+
+	public static function notifyLaneRelease(lane:Int):Void
+	{
+		var ps = PlayState.instance;
+		if (ps != null && ps.replayExam != null && ps.replayExam.isRecording) ps.replayExam.recordLaneRelease(lane);
 	}
 
 	/**
@@ -847,6 +1059,7 @@ class Replay extends FlxBasic
 		var ps = PlayState.instance;
 		var targetSongPos:Float = Conductor.songPosition;
 		ensureLaneMap();
+		if (laneHeld.length != laneCount) laneHeld.resize(laneCount);
 
 		if (globalTick == 0)
 			Replay.dbgLog('[DEBUG-rpl] replayUpdate start, frames=' + frameData.length + ' songPos=' + targetSongPos);
@@ -876,7 +1089,7 @@ class Replay extends FlxBasic
 			}
 			lastReplayTimeForResync = frame.time;
 
-			// Resolve keys -> lanes
+			// Update key simulation for scripts; lanes come from the recording when available.
 			tmpPressLanes.resize(0);
 			tmpReleaseLanes.resize(0);
 
@@ -884,7 +1097,7 @@ class Replay extends FlxBasic
 			{
 				var flxKey:FlxKey = FlxKey.fromString(keyName);
 				var lane:Null<Int> = keyToLane.get(flxKey);
-				if (lane != null) tmpPressLanes.push(lane);
+				if (!hasRecordedLanes && lane != null) tmpPressLanes.push(lane);
 				keysHeld.set(flxKey, true);
 				// Record the simulated key state (for script keyJustPressed/keyPressed queries)
 				var simName:String = normalizeKeyName(keyName);
@@ -897,13 +1110,46 @@ class Replay extends FlxBasic
 			{
 				var flxKey:FlxKey = FlxKey.fromString(keyName);
 				var lane:Null<Int> = keyToLane.get(flxKey);
-				if (lane != null) tmpReleaseLanes.push(lane);
+				if (!hasRecordedLanes && lane != null) tmpReleaseLanes.push(lane);
 				keysHeld.remove(flxKey);
 				// Record the simulated key state (for script keyJustReleased queries)
 				var simName:String = normalizeKeyName(keyName);
 				simPressed.remove(simName);
 				simJustReleased.set(simName, true);
 				simKnownKeys.set(simName, true);
+			}
+
+			if (hasRecordedLanes)
+			{
+				if (frame.pressLane != null)
+				{
+					for (lane in frame.pressLane)
+					{
+						if (lane < 0 || lane >= laneCount) continue;
+						if (tmpPressLanes.indexOf(lane) < 0) tmpPressLanes.push(lane);
+						laneHeld[lane] = true;
+					}
+				}
+				if (frame.releaseLane != null)
+				{
+					for (lane in frame.releaseLane)
+					{
+						if (lane < 0 || lane >= laneCount) continue;
+						if (tmpReleaseLanes.indexOf(lane) < 0) tmpReleaseLanes.push(lane);
+						laneHeld[lane] = false;
+					}
+				}
+				// The held snapshot is the authoritative end-of-frame state (it also covers gamepad
+				// holds and touch lanes that have no key-name event). Apply it after the edges.
+				if (frame.heldLanes != null)
+				{
+					for (i in 0...laneCount)
+						laneHeld[i] = i < frame.heldLanes.length && frame.heldLanes[i];
+				}
+			}
+			else
+			{
+				rebuildLaneHeldFromKeys();
 			}
 
 			// Apply this frame's press/release before building the held lanes, so a release frame is not still held
@@ -921,8 +1167,10 @@ class Replay extends FlxBasic
 
 			lastFrameCount++;
 			globalTick++;
+			#if REPLAY_DEBUG_LOG
 			if (globalTick % 120 == 0)
 				Replay.dbgLog('[DEBUG-rpl] replayUpdate progress lastFrameCount=' + lastFrameCount + '/' + frameData.length + ' songPos=' + targetSongPos);
+			#end
 		}
 
 		// Pump sustain hits / idle animations once per frame from the current key state.
@@ -933,16 +1181,23 @@ class Replay extends FlxBasic
 		ps.replayApplyInput(Conductor.songPosition, tmpEmptyPress, tmpEmptyRelease, tmpHeldLanes);
 	}
 
-	/** Builds the held-lane array from keysHeld (written into tmpHeldLanes). */
+	/** Copies the current lane-held state into the scratch array used by replayApplyInput. */
 	private inline function buildHeldLanes():Void
 	{
 		tmpHeldLanes.resize(laneCount);
-		for (i in 0...laneCount) tmpHeldLanes[i] = false;
+		for (i in 0...laneCount) tmpHeldLanes[i] = i < laneHeld.length && laneHeld[i];
+	}
+
+	/** Old replays have only key names; derive their lane-held state exactly as before. */
+	private function rebuildLaneHeldFromKeys():Void
+	{
+		laneHeld.resize(laneCount);
+		for (i in 0...laneCount) laneHeld[i] = false;
 		for (flxKey in keysHeld.keys())
 		{
 			var lane:Null<Int> = keyToLane.get(flxKey);
 			if (lane != null && lane >= 0 && lane < laneCount)
-				tmpHeldLanes[lane] = true;
+				laneHeld[lane] = true;
 		}
 	}
 
@@ -982,7 +1237,7 @@ class Replay extends FlxBasic
 	}
 
 	/** Saves a replay to a file. */
-	public static function saveToFile(frames:Array<FrameSave>, stateRecord:StateRecord, path:String):Void
+	public static function saveToFile(frames:Array<FrameSave>, stateRecord:StateRecord, path:String, ?compact:Bool = false):Void
 	{
 		#if sys
 		// Int64 must not be handed to haxe.Json: it serializes as an object. Keep the in-memory
@@ -997,12 +1252,11 @@ class Replay extends FlxBasic
 		Reflect.setField(stateJson, 'bads', Int64Util.toSaveString(stateRecord.bads));
 		Reflect.setField(stateJson, 'shits', Int64Util.toSaveString(stateRecord.shits));
 
-		var data:Dynamic = {
-		stateRecord: stateJson,
-		frameRecord: frames
-		};
-		var json:String = Json.stringify(data, "\t");
-		File.saveContent(path, json);
+		// New saves use the versioned envelope with a checksum over the whole file. encode()
+		// validates the result first, so a bad frame is never written and then discovered on load.
+		var content:String = ReplayIntegrity.encode(stateJson, frames, compact);
+		File.saveContent(path, content);
+		ReplayIntegrity.invalidateFile(path);
 		#end
 	}
 
@@ -1012,7 +1266,9 @@ class Replay extends FlxBasic
 		#if sys
 		try
 		{
-			var json:Dynamic = parseReplayJson(File.getContent(path));
+			var read = ReplayIntegrity.readFileVerified(path);
+			if (!read.result.ok) return {frames: [], state: null};
+			var json:Dynamic = parseReplayJson(read.content);
 			if (json == null) return {frames: [], state: null};
 			return {
 				frames: extractFrames(json),
@@ -1123,6 +1379,12 @@ class Replay extends FlxBasic
 			releaseKey: toKeyArray(d.releaseKey),
 			noteJudgments: toJudgments(d.noteJudgments)
 		};
+		var pressLane:Array<Int> = toLaneArray(d.pressLane);
+		if (pressLane != null) frame.pressLane = pressLane;
+		var releaseLane:Array<Int> = toLaneArray(d.releaseLane);
+		if (releaseLane != null) frame.releaseLane = releaseLane;
+		var heldLanes:Array<Bool> = toBoolArray(d.heldLanes);
+		if (heldLanes != null) frame.heldLanes = heldLanes;
 		// Only attached when present, so replays without async press times stay byte-identical in shape
 		var pressTimes:Array<Float> = toFloatArray(d.pressTimes);
 		if (pressTimes != null) frame.pressTimes = pressTimes;
@@ -1170,6 +1432,30 @@ class Replay extends FlxBasic
 		return out.length > 0 ? out : null;
 	}
 
+	/** Lane-index array coercion; an explicitly present empty array remains present (new format). */
+	private static function toLaneArray(v:Dynamic):Array<Int>
+	{
+		if (v == null || !Std.isOfType(v, Array)) return null;
+		var arr:Array<Dynamic> = cast v;
+		var out:Array<Int> = [];
+		for (x in arr)
+		{
+			var lane:Int = Std.int(toFloat(x, -1));
+			if (lane >= 0) out.push(lane);
+		}
+		return out;
+	}
+
+	/** Boolean-array coercion for the per-frame held snapshot (absent stays absent for old replays). */
+	private static function toBoolArray(v:Dynamic):Array<Bool>
+	{
+		if (v == null || !Std.isOfType(v, Array)) return null;
+		var arr:Array<Dynamic> = cast v;
+		var out:Array<Bool> = [];
+		for (x in arr) out.push(toBool(x));
+		return out;
+	}
+
 	/** Judgement coercion: only structurally complete judgements are kept. */
 	private static function toJudgments(v:Dynamic):Array<NoteJudgment>
 	{
@@ -1199,25 +1485,6 @@ class Replay extends FlxBasic
 		return '${safeName}_${difficulty}_${timestamp}_${random}.rsd';
 	}
 
-	/** Converts a FrameSave array to Dynamic (for Allscore serialisation). */
-	public static function framesToDynamic(frames:Array<FrameSave>):Array<Dynamic>
-	{
-		var result:Array<Dynamic> = [];
-		for (f in frames)
-		{
-			var o:Dynamic = {
-				time: f.time,
-				songSpeed: f.songSpeed,
-				playbackRate: f.playbackRate,
-				pressKey: f.pressKey,
-				releaseKey: f.releaseKey,
-				noteJudgments: f.noteJudgments
-			};
-			if (f.pressTimes != null) Reflect.setField(o, 'pressTimes', f.pressTimes);
-			result.push(o);
-		}
-		return result;
-	}
 
 	/** Converts a Dynamic array back to FrameSave (Allscore deserialisation, lenient normalisation). */
 	public static function dynamicToFrames(data:Array<Dynamic>):Array<FrameSave>

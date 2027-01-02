@@ -956,6 +956,9 @@ class ClientPrefs {
 			FlxG.log.warn("ClientPrefs.saveSettings() called before loadPrefs() - ignored to protect saved data");
 			return;
 		}
+		// While watching a replay, the judgement fields live only as a temporary override. Saving
+		// them here would persist the replay's settings after they are restored on leaving PlayState.
+		if (Replay.isPlaybackPrefsActive()) return;
 
 		// Nothing is allowed to write a renderer this build cannot run on.
 		clampRenderer();

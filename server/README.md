@@ -300,6 +300,8 @@ banned = [  ]
 | Admin | `/api/admin/*` (songs, users, clubs, players, reports, logs, cooldown, weekly reset); requires `["*"]` |
 | Console | `/api/console/*` (see the web console section) |
 
+`/api/score/submit` accepts the engine-native upload envelope (`format: "seiun-rsd-online"`, `version: 1`, score metadata and a `replay` string containing a valid SeiunEngine `.rsd`). The server validates the RSD checksum and structure with the shared `ReplayIntegrity` code, derives score/judgement counters from its `stateRecord`, rejects practice/bot runs, and stores the raw `.rsd`. `/api/score/replay` returns `{format, version, replay, player, songId}` for these rows; legacy v4 rows return 404 because the engine no longer plays that format. The old v4 `inputs` payload is rejected.
+
 `/matchmake/reconnect/<roomId>` reuses the old session from the token and returns the same seat
 reservation (body `{reconnectionToken}`). Sessions that were kicked, left voluntarily or timed out
 get 400. `/api/config` is a read-only snapshot of the effective constants: `maxClients`,

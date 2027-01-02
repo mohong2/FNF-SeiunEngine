@@ -240,11 +240,4 @@ class CoolUtil
 	#end
 	}
 
-	#if sys
-	/** Return an absolute, writable path for replay temp files. */
-	public static function getReplayTempDir():String
-	{
-		return SUtil.getStorageDirectory() + '.scores/replay_temp/';
-	}
-	#end
 }
