@@ -654,7 +654,7 @@ class Note extends FlxSprite implements NoteSplashOwner {
 
     /**
      * 长条尾/身要对齐的是同一轨道的箭头帧，而不是图集首帧。
-     * 模组图集常把 hold end 放在最前面（例如 GlitchNotesPBF.xml），此时首帧只有
+     * 模组图集常把 hold end 放在最前面，此时首帧只有
      * 50px 宽，而箭头帧是 154~157px；按首帧宽度计算偏移会让箭头和长条错开半个箭头宽。
      */
     function arrowFrameContentCenterX():Float
@@ -1761,7 +1761,7 @@ class Note extends FlxSprite implements NoteSplashOwner {
         }
 
         // 0.6.3/0.7.3 compatibility: a script can hide a note by writing visible=false on its
-        // unspawnNotes row (charts.lua in the-uprising and many other mods do exactly that). Upstream
+        // unspawnNotes row (a song-script pattern that several mods use). Upstream
         // unspawnNotes holds the actual Note objects, so the flag survives into gameplay. Here the Note
         // is rebuilt from PreloadedChartNote, so an explicit false must win over both the opponent-notes
         // preference and the default-visible rule; only notes the script did not hide fall back to them.

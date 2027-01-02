@@ -2649,7 +2649,7 @@ static int run_fold_impl(const ::Array< ::String > &paths, const ::Array<double>
 // ----------------------------------------------------------------------------
 // Packed chart (SEIUNPK1) fold: the same BlockNotes + fold_chunk consumer as
 // foldParts, but the source is each pack group stream. One pack is inflated at
-// a time (bewilderment: 0.4 GB max instead of 57 GB for all 152); sections are
+// a time (a 152-part pack: 0.4 GB max instead of 57 GB for all parts); sections are
 // split into 4M-group chunks that workers decode from the shared raw buffer.
 // ----------------------------------------------------------------------------
 struct PackFoldMeta

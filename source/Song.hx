@@ -257,7 +257,7 @@ class Song
 	 * from.
 	 *
 	 * Parts are named after the SONG folder, not after the difficulty-suffixed chart key: Freeplay
-	 * asks for "miragist-0" inside "miragist", and the parts are miragist-0.json .. miragist-28.json.
+	 * asks for "<song>-0" inside "<song>", and the parts are <song>-0.json .. <song>-28.json.
 	 */
 	static function resolveChartParts(formattedFolder:String, formattedSong:String, chartFile:String):Array<String>
 	{
@@ -268,8 +268,8 @@ class Song
 		var mode:String = ChartParts.effectiveSongMode(formattedFolder, ClientPrefs.segmentedChartMode());
 		if (ChartParts.normalizeMode(mode) == ChartParts.MODE_OFF) return null;
 
-		// formattedFolder is the song and formattedSong is the requested chart key ("miragist" vs
-		// "miragist-0"); ChartParts.resolveForChart() tries both, song first.
+		// formattedFolder is the song and formattedSong is the requested chart key ("<song>" vs
+		// "<song>-0"); ChartParts.resolveForChart() tries both, song first.
 		if (chartFile != null)
 			return ChartParts.resolveForChart(dirOf(chartFile), formattedFolder, formattedSong, mode);
 

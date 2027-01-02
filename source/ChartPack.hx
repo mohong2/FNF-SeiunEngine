@@ -144,7 +144,7 @@ class ChartPackData
 		this.groupCompLen = groupCompLen;
 		this.groupRawLen = groupRawLen;
 
-		// The header's notes counter is the expanded note count (Int64: bewilderment has 12B).
+		// The header's notes counter is the expanded note count (Int64: a real giant pack has 12B notes).
 		// Fall back to counting the stream only for an older pack that omitted it.
 		if (Reflect.hasField(header, 'notes'))
 		{
@@ -152,8 +152,8 @@ class ChartPackData
 			hasHeaderNoteCount = true;
 		}
 
-		// Do not inflate the group stream here. Bewilderment's 152 packs inflate to 57 GB; scanning
-		// needs only the skeleton and section counts. ensureGroups() inflates a single pack on
+		// Do not inflate the group stream here. A many-part pack's streams inflate to tens of GB;
+		// scanning needs only the skeleton and section counts. ensureGroups() inflates a single pack on
 		// demand, and releaseGroups() drops it again when the reader moves to the next part.
 		header = null;
 	}

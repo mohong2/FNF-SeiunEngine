@@ -21,9 +21,9 @@ Usage
 artifact. The markdown list goes to stdout; warnings stay on stderr so they only
 land in the workflow log.
 
-`--ios-skipped` omits the iOS row: iOS IPA publication is paused after v0.2.3
-(too many bugs unless someone submits a PR to help fix them), so a release in
-that range has no iOS manifest and must not claim an iOS build hash.
+`--ios-skipped` omits the iOS row: iOS IPA publication is paused from v0.2.3 on
+(too many bugs unless someone submits a PR to help fix them), so a release from
+that version on has no iOS manifest and must not claim an iOS build hash.
 """
 
 import argparse
@@ -70,7 +70,7 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--ios-skipped",
         action="store_true",
-        help="omit the iOS entry (IPA publication is paused after v0.2.3)",
+        help="omit the iOS entry (IPA publication is paused from v0.2.3 on)",
     )
     args = parser.parse_args(argv)
 

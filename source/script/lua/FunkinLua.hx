@@ -97,8 +97,8 @@ class FunkinLua {
 	/**
 	 * 属性路径分段缓存。
 	 *
-	 * 模组脚本每帧都会用同一批字符串调用 getProperty/setProperty（例如 Maxwell 的
-	 * zCameraFix.lua 每帧 3 台相机 × 约 30 次）。以前每次调用都 variable.split('.')，
+	 * 模组脚本每帧都会用同一批字符串调用 getProperty/setProperty（实测一个相机
+	 * 修正脚本每帧 3 台相机 × 约 30 次）。以前每次调用都 variable.split('.')，
 	 * 每个分段再 split('[')，一帧就是几百个短命数组和字符串 —— hxcpp GC 的压力
 	 * 直接表现为内存起伏和帧数抖动。分段结果只取决于路径字符串，缓存后同样的
 	 * 路径只切一次；返回值是共享只读的，调用方绝对不要修改它。
@@ -5076,7 +5076,7 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 			return value;
 		}
 
-		// 模组常把窗口标题写进逐帧脚本（Maxwell 的 titlestuff.lua 每帧都会
+		// 模组常把窗口标题写进逐帧脚本（每帧一次
 		// setPropertyFromClass('lime.app.Application', 'current.window.title', ...)）。
 		// 标题与当前值相同就跳过，避免每帧一次原生 SetWindowTitle 调用与系统窗口重绘。
 		// 只处理 title 这个纯字符串属性，且只在新值与当前值完全一致时跳过，语义不变。
@@ -5090,7 +5090,7 @@ public static function setVarInArray(instance:Dynamic, variable:String, value:Dy
 		#end
 
 		// Symmetric with getProperty's compatibility fallback: a script may prime counters this
-		// engine simply does not have (Amphotercity-Reformed's InitState.lua sets opCombo / npsMod /
+		// engine simply does not have (a HUD script's InitState.lua sets opCombo / npsMod /
 		// opNpsAdd / ... for the fork it was written for). Reflect.setProperty throws
 		// "Invalid field:x" for an unknown field of a class instance, the throw escapes the Lua
 		// callback and aborts it, so everything after the first such line is lost. Under the old

@@ -746,7 +746,7 @@ class ChartSectionReader
 		this.paths = paths;
 		this.ranges = ranges;
 		// Do not chartpack-load here. load() used to inflate every part's group stream up front
-		// (bewilderment: 152 parts -> 57 GB). Packs are opened lazily by readNotes() below and
+		// (a many-part pack: tens of GB). Packs are opened lazily by readNotes() below and
 		// the previous part's inflated stream is released when the reader moves to the next.
 	}
 
@@ -785,8 +785,8 @@ class ChartSectionReader
 	 *
 	 * sys.io.FileInput.seek() takes an Int, so it cannot address past 2 GiB -- and narrowing a 64-bit
 	 * offset into that Int does not even fail when the value wraps back into range, it silently seeks
-	 * somewhere else. Ranges in a huge chart routinely start past 4 GiB inside one part (seen:
-	 * bewilderment-49.json, section 869315, 4.48B notes over 58 parts), which made the reader parse a
+	 * somewhere else. Ranges in a huge chart routinely start past 4 GiB inside one part (a real
+	 * giant had a section 869315 with 4.48B notes over 58 parts), which made the reader parse a
 	 * random offset and report "expected note array at byte 1". The hxcpp fork this engine builds
 	 * against provides _hx_std_file_seek64 for this, so the offset never gets narrowed.
 	 */

@@ -182,7 +182,7 @@ class StrumNote extends FlxSprite
 		}
 		updateHitbox();
 
-		// 模组图集可能把 hold end/hold piece 放在最前面（GlitchNotesPBF.xml、ItsTurnNote.xml 都是如此）。
+		// 模组图集可能把 hold end/hold piece 放在最前面（自定义 note 皮肤图集里并不少见）。
 		// 此时 setGraphicSize 读到的 width 是长条帧宽度，直接拿它当箭头居中锚点会让受体
 		// 向左上收缩，音符箭头却仍按自己的箭头帧绘制 —— 在画面上就是箭头相对长条偏右偏下。
 		// 这里记录 static 箭头帧的未缩放尺寸；alignToAnchor() 每次按当前 scale 重算，

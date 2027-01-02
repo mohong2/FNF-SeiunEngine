@@ -84,15 +84,12 @@ jobs:
         run: |
           echo "APP_VERSION=$(sed -n 's/.*<app[^>]*version=\"\([0-9][0-9A-Za-z._-]*\)\".*/\1/p' Project.xml | head -n1)" >> "$GITHUB_ENV"
 
-      - name: Resolve iOS release policy
-        run: |
-          # iOS IPA 发布政策：v0.2.3 之后不再发布 IPA（太多 bug 了，除非有人愿意提
-          # PR 帮我修）。规则由 tools/ios_policy.py 统一判断。
-          # iOS IPA release policy: after v0.2.3 no IPA is published (too many
-          # bugs unless someone submits a PR to help fix them).
-          IOS_ENABLED="$(python3 tools/ios_policy.py enabled "$APP_VERSION")"
-          echo "IOS_ENABLED=$IOS_ENABLED" >> "$GITHUB_ENV"
-          echo "iOS IPA enabled: $IOS_ENABLED"
+      # iOS IPA 发布政策：自 v0.2.3 起不再发布 IPA（太多 bug 了，除非有人愿意提
+      # PR 帮我修），直接按跳过处理。
+      # iOS IPA release policy: from v0.2.3 on no IPA is published (too many
+      # bugs unless someone submits a PR to help fix them).
+      - name: Set iOS publication flag
+        run: echo "IOS_ENABLED=false" >> "$GITHUB_ENV"
 
       - name: Resolve release metadata
         run: |
@@ -130,17 +127,15 @@ jobs:
           mkdir -p dist
           shopt -s nullglob
 
-          # iOS IPA 发布政策：v0.2.3 之后不再发布 IPA。即使旧构建 run 的产物里
+          # iOS IPA 发布政策：自 v0.2.3 起不再发布 IPA。即使旧构建 run 的产物里
           # 带了 IPA，也不放进 dist。
-          # iOS IPA release policy: after v0.2.3 no IPA is published; drop any
+          # iOS IPA release policy: from v0.2.3 on no IPA is published; drop any
           # IPA an older build run still carried before packaging.
-          if [ "${IOS_ENABLED:-false}" != "true" ]; then
-            for f in release/*/*.ipa; do
-              [ -f "$f" ] || continue
-              echo "::warning::iOS IPA not published (publication paused after v0.2.3): $f"
-              rm -f "$f"
-            done
-          fi
+          for f in release/*/*.ipa; do
+            [ -f "$f" ] || continue
+            echo "::warning::iOS IPA not published (publication paused from v0.2.3 on): $f"
+            rm -f "$f"
+          done
 
           # ONE symbols archive for the whole release. Each job uploads its own
           # *-symbols artifact (they build on different operating systems, so they
@@ -245,16 +240,17 @@ jobs:
           # One hash per artifact, read from that platform's own build.json (written by
           # the <postbuild> hook after linking) instead of assuming all platforms agree.
           # tools/release_hashes.py explains the fallback for older build runs.
-          # iOS IPA 自 v0.2.3 之后暂停发布：在发布页写明原因（中英双语）。
-          # The IPA is paused after v0.2.3: put the bilingual reason on the release page.
-          if [ "${IOS_ENABLED:-false}" != "true" ]; then
-            printf '\n' >> release_body.md
-            python3 tools/ios_policy.py notice >> release_body.md
-            printf '\n' >> release_body.md
-            python3 tools/release_hashes.py release --fallback-commit "${{ env.BUILD_COMMIT_SHORT }}" --ios-skipped > artifacts.md
-          else
-            python3 tools/release_hashes.py release --fallback-commit "${{ env.BUILD_COMMIT_SHORT }}" > artifacts.md
-          fi
+          # iOS IPA 自 v0.2.3 起暂停发布：在发布页写明原因（中英双语）。
+          # The IPA is paused from v0.2.3 on: put the bilingual reason on the release page.
+          {
+            printf '\n'
+            printf '> [!NOTE]\n'
+            printf '> **iOS IPA 暂停发布 / iOS IPA publication paused**\n>\n'
+            printf '> 由于 iOS 端 bug 太多，自 v0.2.3 起暂停发布 IPA 安装包（除非有人愿意提 PR 帮我修）。\n>\n'
+            printf '> The iOS build has too many bugs, so no IPA package is published from v0.2.3 on for now (unless someone is willing to submit a PR to help fix them).\n'
+          } >> release_body.md
+          # --ios-skipped: no iOS build runs, so omit the iOS row.
+          python3 tools/release_hashes.py release --fallback-commit "${{ env.BUILD_COMMIT_SHORT }}" --ios-skipped > artifacts.md
           cat >> release_body.md <<'EOF'
 
           ---

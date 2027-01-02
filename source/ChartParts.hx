@@ -21,7 +21,7 @@ import sys.io.File;
  *      explicit intent, so it wins even when a one-file chart exists.
  *
  *   2. Automatic numbering: the `<song>-<n>.json` files in the directory, ordered by n, however
- *      the author started counting (miragist numbers its 29 parts from 0, amphotercity its 33
+ *      the author started counting (one chart numbers its 29 parts from 0, another its 33
  *      from 1, an export cut from a later slice may start anywhere). The parts used are the
  *      numbers actually shipped between the lowest and the highest one; at least MIN_PARTS files
  *      must exist. A hole in the middle is traced but never a refusal. This is only accepted when
@@ -132,9 +132,9 @@ class ChartParts
 	/**
 	 * Names a split file's base may use: the song folder first, then the full chart key.
 	 *
-	 * Psych lays charts out as `data/<song>/<song>[-difficulty].json`, so the parts of "miragist"
-	 * are miragist-0.json, miragist-1.json, ... even when the selected difficulty resolves the
-	 * requested chart key to "miragist-0". The chart key is still tried, for layouts whose split
+	 * Psych lays charts out as `data/<song>/<song>[-difficulty].json`, so the parts of a song
+	 * are <song>-0.json, <song>-1.json, ... even when the selected difficulty resolves the
+	 * requested chart key to "<song>-0". The chart key is still tried, for layouts whose split
 	 * files are named after the full key.
 	 */
 	public static function nameCandidates(songName:String, chartKey:String):Array<String>
@@ -147,11 +147,11 @@ class ChartParts
 
 	/**
 	 * resolve() for a chart request: Song.loadFromJson() receives the difficulty-suffixed key
-	 * ("miragist-0") plus the song folder ("miragist"), and the parts are named after the song.
+	 * ("<song>-0") plus the song folder ("<song>"), and the parts are named after the song.
 	 *
 	 * The song folder has to be tried first and the chart key second. With the chart key first this
 	 * silently loaded nothing, because detect() refuses a base name whose `<base>.json` exists --
-	 * and `miragist-0.json` is exactly the one-file chart being replaced.
+	 * and `<song>-0.json` is exactly the one-file chart being replaced.
 	 */
 	public static function resolveForChart(dir:String, songName:String, chartKey:String, ?mode:String):Array<String>
 	{
@@ -159,7 +159,7 @@ class ChartParts
 		if (parts != null && parts.length > 0)
 		{
 			// ...unless the requested chart key has a file of its own that is NOT one of those parts.
-			// That is a chart the author wrote by hand next to them -- amphotercity ships an "empty"
+			// That is a chart the author wrote by hand next to them -- one segmented chart ships an "empty"
 			// placeholder beside its 33 parts -- and selecting that difficulty has to load that file,
 			// not the whole merged set.
 			if (ownsSeparateChart(dir, chartKey, parts)) return null;
@@ -176,7 +176,7 @@ class ChartParts
 		if (!FileSystem.exists(own)) own = join(dir, chartKey + PACK_EXT);
 		if (!FileSystem.exists(own)) return false;
 		// The parts were built from the directory entries, so the comparison has to ignore case:
-		// Windows resolves `Amphotercity-1.json` and `amphotercity-1.json` to the same file.
+		// Windows resolves `Song-1.json` and `song-1.json` to the same file.
 		var lower:String = own.toLowerCase();
 		for (p in parts)
 			if (p != null && p.toLowerCase() == lower) return false;
@@ -239,7 +239,7 @@ class ChartParts
 	/**
 	 * Auto-detected parts: every `<song>-<n>.json` in `dir`, ascending by n.
 	 *
-	 * The numbering may start anywhere -- miragist numbers its 29 parts from 0, amphotercity its 33
+	 * The numbering may start anywhere -- one chart numbers its 29 parts from 0, another its 33
 	 * from 1, and a layout cut from a later slice (say from 17) is just as valid. The parts are the
 	 * numbers the author actually shipped between the lowest and the highest one. A hole in the middle
 	 * is traced, not refused: re-cut exports must not silently fall back to "one difficulty per

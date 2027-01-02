@@ -4601,7 +4601,7 @@ class PlayState extends MusicBeatState
 
 		// ── Native fast path (C++, see ChartNative) ──
 		// A huge chart's note list is the Haxe loop below run once per raw note entry (2.06B on the
-		// amphotercity chart). ChartNative parses the recorded section byte ranges and folds them on
+		// largest chart seen). ChartNative parses the recorded section byte ranges and folds them on
 		// every core with no per-note object allocation, producing the same packed columns. Only the
 		// fold path (Turbo, or a chart past the materialisation budget) takes it, the fold rules and
 		// every option come from this function, and any failure leaves nativeFold null so the Haxe
