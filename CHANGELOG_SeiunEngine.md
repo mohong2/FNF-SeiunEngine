@@ -1,6 +1,6 @@
 # SeiunEngine Changelog
 
-> A comprehensive record of every improvement, fix, and breakthrough from June 19, 2026 to January 1, 2027.
+> A comprehensive record of every improvement, fix, and breakthrough from June 19, 2026 to January 2, 2027.
 
 ---
 
@@ -1063,10 +1063,65 @@ The first round left `source/llua/Lua.hx` as an engine shadow module. The linc_l
 
 ---
 
+### January 1–2, 2027 — FlxText bitmap reuse, opt-in profiler, and the flixel 5.5 / 5.6.1 script API
+
+Three independent changes in the engine's flixel / OpenFL forks: the text renderer no longer reallocates its bitmap when a text changes size, the measurement tools that found that problem are now part of the tree behind a compile-time switch, and the script-visible API of flixel 5.5.0 / 5.6.1 — what Psych Engine 0.7.3 and 1.0.4 mods call — is available on the 4.11-based fork. All numbers below come from the same workload before and after: Maxwell (normal), botplay, 360 FPS cap, render thread on, same save.
+
+#### FlxText: reuse the text bitmap instead of reallocating it on every rebuild
+
+- **What it cost.** `FlxText.regenGraphic()` allocated a new `BitmapData` whenever the raster's pixel size changed, and with it a new `FlxGraphic`, GPU texture and `FlxGraphicsShader`, since all three live and die with the graphic. Any text whose width changes on every rebuild — a score, a percentage, a timer — paid for all three on every frame. In the measured song a single mod text that rewrites a percentage each frame (twelve decimal places, so a different width almost every time) cost **0.34 ms per frame** in `FlxText.draw()` plus **about 0.2 ms** in the render pass for the new shader's first-time setup, and produced **about 32 KB of large-object garbage per frame** (roughly 11 MB/s) — 22 % of the game loop's busy time and nearly all of its large-object allocation.
+- **What changed** (`text/FlxText.hx`). The private bitmap is allocated on a 64 x 16 grid and kept for as long as the new raster still fits; only the frame — the part of the bitmap that is shown — follows the text. `width`, `height`, `frameWidth` and `frameHeight` keep their exact meaning; the bitmap itself only ever grows, and a new texture and shader are created only when it no longer fits. A transparent border colour keeps the exact-size bitmap, because that path clones the whole bitmap for its border pass.
+- **Page stamping and `stampOnAtlas()` stay safe.** A bitmap that is not the text's own is never drawn into, and both paths copy the frame region only (`FlxTextPage.blit()` takes an optional source rectangle). Incremental (dirty-rectangle) rebuilds keep working.
+- **Antialiased edges are unchanged.** Textures are sampled with clamp-to-edge, so on an exact-size bitmap a bilinear sample that reaches past the frame gets the edge pixel again. The frame's right and bottom edge is therefore repeated 2 px into the spare area of the bucket, which makes the larger bitmap sample exactly like an exact-size one.
+- **The frame rectangle is owned by the frame and edited in place.** A pooled (weak) `FlxRect` is returned to the pool by the next `FlxFrame.copyTo()` and can later be handed out again and overwritten while `frameWidth` / `frameHeight` still look right; the symptom of that was a text that was intermittently clipped after a resize.
+
+#### Opt-in measurement tools
+
+- **`FlxFrameProf`** (`flixel.system`) records, per frame, the wall time of every `FlxGame` update and draw phase, of the two OpenFL phases that follow the ENTER_FRAME handler (`Stage.__update` and the render), the quads and draw calls submitted, and the large-object heap delta of each phase — one CSV row per frame plus a summary file. **`FlxTextProf`** records every text rebuild (layout, raster and stamp time, reallocations).
+- Both are compiled in only with `-D SEIUN_PROF`: the class files and every hook in `FlxGame`, `FlxDrawQuadsItem` (fork and engine shadow), `FlxText` and OpenFL's `Stage`. A normal build contains no profiler class, no hook and no clock read. A profiler build still records only when `SEIUN_FRAME_PROF=1` / `SEIUN_TEXT_PROF=1` is set at runtime, so an instrumented binary is idle by default. `Project.xml` documents the switch.
+
+#### Script-visible API compatibility with Psych Engine 0.7.3 / 1.0.4 (flixel 5.5.0 / 5.6.1, OpenFL 9.3)
+
+Mods written for 0.7.3 and 1.0.4 call flixel 5.x members that the 4.11-based fork did not have, or had only on the `FlxVector` abstract, which script reflection cannot reach. Everything below is additive — existing defaults and behaviour are unchanged — and every new member is a plain public, non-inline member, so Lua and HScript reflection (`getProperty` / `setProperty` / `createInstance`) reach it. Ported from flixel 5.6.1, which is a superset of 5.5.0.
+
+- **`FlxPoint`**: the 5.6.1 vector API is on the class itself — `dx/dy/rx/ry/lx/ly`, `length/lengthSquared/degrees/radians` (settable), `scale(x, ?y)`, `scalePoint/scaleNew/addNew/subtractNew/clone`, `dot/dotProduct/dotProdWithNormalizing`, `crossProductLength`, `isPerpendicular/isParallel`, `isZero/zero/normalize/isNormalized/truncate/isValid`, `rotateByRadians/Degrees`, `rotateWithTrig`, `setPolarRadians/Degrees`, `pivotRadians/Degrees`, `radiansTo/From`, `degreesTo/From`, `radiansBetween/degreesBetween`, `rightNormal/leftNormal`, `negate/negateNew`, `projectTo/projectToNormalized`, `perpProduct`, `ratio`, `findIntersection/findIntersectionInBounds`, `sign`, `dist/distSquared`, `bounce/bounceWithFriction`, `EPSILON/EPSILON_SQUARED`. `FlxVector.hx` is untouched (its abstract still shadows the class for typed code) and no operators were added.
+- **`FlxAngle`**: `radiansFromOrigin`, `degreesFromOrigin`, `angleFromOrigin`, and `degreesBetween` / `radiansBetween` for Sprite, Point, Mouse and Touch.
+- **`FlxSprite` / `FlxObject`**: `FlxSprite.defaultAntialiasing` (now the initial value of `antialiasing`), `setGraphicSize` takes `Float` sizes, `pixelsOverlapPoint` has the 5.x transform-aware behaviour, new `getPixelAt`, `getPixelAtScreen`, `transformWorldToPixels`, `transformWorldToPixelsSimple`, `transformScreenToPixels`; `setColorTransform` offsets and `FlxColorTransformUtil.setOffsets` widened to `Float`. `FlxObject.defaultMoves` (the initial value of `moves`).
+- **Text**: `FlxText.underline` and `FlxText.fieldHeight` (fixed-height layout; underline and fixed height are part of the rebuild signature, so they invalidate the raster like any other formatting change) and `FlxTextFormat`'s fifth `underline` argument. `FlxBitmapText`'s constructor takes `(x, y, text, font)`, while a `FlxBitmapFont` as first argument still means the old `(font)` call.
+- **Groups**: `FlxGroup.getFirst/getLast/getFirstIndex/getLastIndex/any/every/killMembers/reviveMembers`; `FlxSpriteGroup.findMinX/findMaxX/findMinY/findMaxY`.
+- **`FlxCamera`**: `defaultZoom = 1.0`, `pixelPerfectShake` (used by `updateShake`), `bindScrollPos`, constructor `X/Y` as `Float`, and the view-margin system — `viewMarginX/Y`, settable `viewOffsetX/Y`, `viewMarginLeft/Top/Right/Bottom`, `viewWidth/Height`, `viewX/Y/Left/Top/Right/Bottom`, `getViewMarginRect()`; drawing, transforms, fill, follow and culling derive from the margins, which default to 0 so nothing moves. `FlxG.animationTimeScale` (reset with `FlxG.reset`).
+- **State switching**: `FlxState.startOutro(onOutroComplete)`; `FlxG.switchState` performs the switch through it. The default callback is synchronous, so every existing state switches exactly as before; a state that overrides `startOutro` can now delay the switch.
+- **Tweens and utilities**: `FlxTween.shake` (static and `FlxTweenManager` versions), `FlxSpriteUtil.setTint/flashTint/setBrightness`, `FlxSignal.removeAll/destroy`.
+- **Animation and frames**: `FlxAnimation.frameDuration` (with `delay` as a get/set alias), writable `looped`, `loopPoint`, `timeScale` and the 5.6.1 per-frame-duration update. The engine's `FlxAnimationController` gains `numFrames` and `timeScale`, which multiplies on top of SeiunEngine's own `globalSpeed` / `followGlobalSpeed` (all default to 1), and `addByNames/addByStringIndices/addByIndices/addByPrefix` take a `Float` frame rate. `FlxFrame.duration`; `FlxFramesCollection.exists/getAllByPrefix/forEachByPrefix`, the frame-offset helpers, `setFrameDuration`, `pushFrame(frame, overwriteHash)`; `FlxAtlasFrames.fromAseprite`, `fromTexturePackerJson(…, useFrameDuration)`, `addAtlas`, `concat`. `FlxGraphic.isLoaded/isDestroyed/incrementUseCount/decrementUseCount` (the engine's own `useCount` management is unchanged).
+- **Front ends**: `FlxG.sound.soundTray`, `showSoundTray(up = false)`; `FlxG.console.removeObject/removeFunction/removeByAlias/removeClass/removeEnum`; `FlxG.watch.addFunction/removeFunction`; `FlxG.plugins.addPlugin/addIfUniqueType/getPlugin/removePlugin/removeAllByType` next to the 4.x `add/get/remove`. The console and watch windows of the debugger got the matching function entries and `remove*` support.
+- **OpenFL**: `ShaderFilter.blendMode` defaults to `NORMAL` and `clone()` copies it; `Transform.matrix3D` reads `c` / `d` from `rawData[4]` / `rawData[5]`, the column-major layout OpenFL 9.3 uses (the fork read `[5]` / `[6]`, which corrupted c / d for 2D matrices).
+- **Deliberately not ported**: the four `ShaderFilter` extension accessors (same public fields; the 9.3 get/set form is a behaviour change), the `FlxDirectionFlags` / collision-enum refactors, `@:deprecated` markers and the other unrelated 5.6 rewrites.
+
+#### Verification
+
+- **Compatibility**: a test mod with 50 Lua checks and 136 HScript cases exercises the API above by reflection (values, defaults, setters, round-trips) and was run with `compatEngine` set to `0.7.3` and to `1.0.4`. Every check passes in both modes; the two outputs differ only in the mode strings and in time-dependent screen coordinates.
+- **Regression**: the 35-case script-semantics suite is line-for-line identical to before, and the quads, draw calls and camera counts of every profiled frame are unchanged, so nothing moved and nothing re-batched.
+- **Text reuse**: checked pixel-for-pixel against freshly created texts (the HUD font and border through repeated `-1.602ms` / `Miss` transitions, then 2,000 random strings) and against a scenario that deliberately hands the frame's rectangle back to the pool.
+
+#### Build note
+
+- flxanimate 4.0.0 declares `FlxAnimateFrames.addAtlas` under `#if (flixel < "5.4.0")`. Since this fork now provides `FlxAtlasFrames.addAtlas`, that method has to be declared `override`, otherwise the build stops with a duplicate-definition error.
+
+#### Measured results
+
+Profiled on the same Maxwell song (botplay, normal, 360 FPS cap, render thread on; about 59 quads in 34 draw calls per frame) before and after, with the profiler installed on both sides:
+
+- **Frame cost**: busy time (the `FlxGame` handler plus OpenFL's stage update and render) p50 **1.404 -> 1.052 ms (-25 %)**, mean 1.585 -> 1.213 ms (-23 %), p90 1.984 -> 1.562 ms. OpenFL render alone p50 **0.605 -> 0.321 ms (-47 %)**; the `FlxText` draw pass p50 0.397 -> 0.333 ms.
+- **Memory**: large-object garbage per frame in the draw pass **25.5 -> 1.33 KB**, whole-frame heap growth 32.8 -> 8.7 KB/frame; frames that ran a garbage collection 0.6 % -> 0.3 %. The remaining ~5.5 KB/frame in the update phase is engine-side script allocation, outside the flixel / OpenFL layer.
+- **Frame pacing** (final build, three runs per group): at the 360 FPS cap the mean frame is 2.778 / 2.783 / 2.787 ms (about 359 FPS actual), p99 4 ms, no frame above 16.7 ms; with a 60 FPS cap 16.667 ms and 60.000 FPS (two runs; the third had a single 134 ms stall, most likely background load), p99 18 ms in all runs. The cap means frame time is a target, so the saved CPU work shows up as lower busy time rather than a higher frame rate.
+- **Nothing moved**: quads and draw calls per frame are unchanged (59.3 / 33.9 -> 59.5 / 34.0), the 35-case script semantics suite is identical, and every compatibility check passes.
+
+---
+
 ### Acknowledgments
 
 A huge thank you to all testers — your feedback has been invaluable in shaping SeiunEngine into what it is today.
 
 ---
 
-*This changelog covers all significant changes from June 19, 2026 to January 1, 2027.*
+*This changelog covers all significant changes from June 19, 2026 to January 2, 2027.*

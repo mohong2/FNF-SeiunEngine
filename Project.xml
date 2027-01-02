@@ -75,6 +75,11 @@
 	     （或 lime build 时加 -DSEIUN_NO_STREAMING）编出纯全解码版本。 -->
 	<define name="seiun_streaming" unless="SEIUN_NO_STREAMING" />
 
+	<!-- 开发测量开关（默认关闭，玩家构建不要加）：帧分阶段计时 FlxFrameProf 和 FlxText 重建计时
+	     FlxTextProf 的全部代码与埋点只在 `-D SEIUN_PROF` 时编译进来，普通构建里不存在，也就没有
+	     逐帧/逐次重建的静态检查开销。需要测量时用 `lime build windows -release -D SEIUN_PROF`
+	     构建，再按需设置运行时环境变量 `SEIUN_FRAME_PROF=1` / `SEIUN_TEXT_PROF=1` 才开始记录。 -->
+
 	<!-- Safety checks: a null pointer dereference throws a catchable Haxe exception, which
 	     CRASH_HANDLER turns into a crash report instead of a dead process, and the report's
 	     stack names the functions involved (hxcpp records one StackFrame per Haxe call).

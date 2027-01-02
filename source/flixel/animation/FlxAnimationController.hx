@@ -45,6 +45,12 @@ class FlxAnimationController implements IFlxDestroyable
 	public var frames(get, never):Int;
 
 	/**
+	 * The total number of frames in this image.
+	 * WARNING: assumes each row in the sprite sheet is full!
+	 */
+	public var numFrames(get, never):Int;
+
+	/**
 	 * If assigned, will be called each time the current animation's frame changes.
 	 * A function that has 3 parameters: a string name, a frame number, and a frame index.
 	 */
@@ -63,6 +69,11 @@ class FlxAnimationController implements IFlxDestroyable
 	#else
 	public var finishCallback:String->Void;
 	#end
+
+	/**
+	 * How fast or slow time should pass for this animation controller
+	 */
+	public var timeScale:Float = 1.0;
 
 	/**
 	 * Internal, reference to owner sprite.
@@ -94,9 +105,10 @@ class FlxAnimationController implements IFlxDestroyable
 	{
 		if (_curAnim != null)
 		{
-			var e:Float = elapsed;
-			if(followGlobalSpeed) e *= globalSpeed;
-
+			// SE extensions globalSpeed/followGlobalSpeed are kept; the 5.6 `timeScale` and
+			// `FlxG.animationTimeScale` multiply on top. All default to 1, so the default
+			// behavior is unchanged.
+			var e:Float = elapsed * (timeScale * (followGlobalSpeed ? globalSpeed : 1) * FlxG.animationTimeScale);
 			_curAnim.update(e);
 		}
 		else if (_prerotated != null)
@@ -149,6 +161,12 @@ class FlxAnimationController implements IFlxDestroyable
 		_animations = null;
 		callback = null;
 		_sprite = null;
+	}
+
+	@:allow(flixel.animation.FlxAnimation)
+	function getFrameDuration(index:Int):Float
+	{
+		return _sprite.frames.frames[index].duration;
 	}
 
 	function clearPrerotated():Void
@@ -275,7 +293,7 @@ class FlxAnimationController implements IFlxDestroyable
 	 * @param   FlipX        Whether the frames should be flipped horizontally.
 	 * @param   FlipY        Whether the frames should be flipped vertically.
 	 */
-	public function addByNames(Name:String, FrameNames:Array<String>, FrameRate:Int = 30, Looped:Bool = true, FlipX:Bool = false, FlipY:Bool = false):Void
+	public function addByNames(Name:String, FrameNames:Array<String>, FrameRate:Float = 30, Looped:Bool = true, FlipX:Bool = false, FlipY:Bool = false):Void
 	{
 		if (_sprite.frames != null)
 		{
@@ -326,7 +344,7 @@ class FlxAnimationController implements IFlxDestroyable
 	 * @param   FlipX       Whether the frames should be flipped horizontally.
 	 * @param   FlipY       Whether the frames should be flipped vertically.
 	 */
-	public function addByStringIndices(Name:String, Prefix:String, Indices:Array<String>, Postfix:String, FrameRate:Int = 30, Looped:Bool = true,
+	public function addByStringIndices(Name:String, Prefix:String, Indices:Array<String>, Postfix:String, FrameRate:Float = 30, Looped:Bool = true,
 			FlipX:Bool = false, FlipY:Bool = false):Void
 	{
 		if (_sprite.frames != null)
@@ -382,7 +400,7 @@ class FlxAnimationController implements IFlxDestroyable
 	 * @param   FlipX       Whether the frames should be flipped horizontally.
 	 * @param   FlipY       Whether the frames should be flipped vertically.
 	 */
-	public function addByIndices(Name:String, Prefix:String, Indices:Array<Int>, Postfix:String, FrameRate:Int = 30, Looped:Bool = true, FlipX:Bool = false,
+	public function addByIndices(Name:String, Prefix:String, Indices:Array<Int>, Postfix:String, FrameRate:Float = 30, Looped:Bool = true, FlipX:Bool = false,
 			FlipY:Bool = false):Void
 	{
 		if (_sprite.frames != null)
@@ -463,7 +481,7 @@ class FlxAnimationController implements IFlxDestroyable
 	 * @param   FlipX       Whether the frames should be flipped horizontally.
 	 * @param   FlipY       Whether the frames should be flipped vertically.
 	 */
-	public function addByPrefix(Name:String, Prefix:String, FrameRate:Int = 30, Looped:Bool = true, FlipX:Bool = false, FlipY:Bool = false):Void
+	public function addByPrefix(Name:String, Prefix:String, FrameRate:Float = 30, Looped:Bool = true, FlipX:Bool = false, FlipY:Bool = false):Void
 	{
 		if (_sprite.frames != null)
 		{
@@ -932,6 +950,11 @@ class FlxAnimationController implements IFlxDestroyable
 	}
 
 	inline function get_frames():Int
+	{
+		return _sprite.numFrames;
+	}
+
+	inline function get_numFrames():Int
 	{
 		return _sprite.numFrames;
 	}
