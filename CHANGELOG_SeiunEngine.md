@@ -1105,7 +1105,7 @@ Mods written for 0.7.3 and 1.0.4 call flixel 5.x members that the 4.11-based for
 
 #### Build note
 
-- flxanimate 4.0.0 declares `FlxAnimateFrames.addAtlas` under `#if (flixel < "5.4.0")`. Since this fork now provides `FlxAtlasFrames.addAtlas`, that method has to be declared `override`, otherwise the build stops with a duplicate-definition error.
+- flxanimate is now maintained as a fork branch (`mohong2/flxanimate`, branch `seiunengine`, based on v4.0.0) instead of the haxelib release plus the `setup/flxanimate_haxe425_patch` overwrite step. The branch carries all previously patched files (Haxe 4.2.5 compatibility, mask/filter scratch-graphic lifetime, and the `addAtlas` `override` required because this flixel fork provides `FlxAtlasFrames.addAtlas` while reporting a 4.x version). `hmm.json` installs it as a git dependency; the setup-time patch code and `setup/flxanimate_haxe425_patch/` were removed.
 
 #### Measured results
 

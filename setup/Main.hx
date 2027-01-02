@@ -53,52 +53,10 @@ class Main {
 			}
 		}
 
-		applyFlxanimatePatch();
 		applyLimeSdlConfigPatch();
 		applyLimeAudioPatch();
 
 		Sys.exit(0);
-	}
-
-	static function applyFlxanimatePatch():Void
-	{
-		var patchDir:String = './setup/flxanimate_haxe425_patch';
-		if (!FileSystem.exists(patchDir)) return;
-
-		var libPath:String = '';
-		try
-		{
-			var proc = new sys.io.Process('haxelib', ['path', 'flxanimate']);
-			libPath = StringTools.trim(proc.stdout.readLine());
-			proc.close();
-		}
-		catch (e:Dynamic)
-		{
-			Sys.println('[SEIUN ENGINE SETUP]: Cannot resolve flxanimate path, skip patch.');
-			return;
-		}
-
-		if (libPath.length < 1 || StringTools.startsWith(libPath, '-D')) return;
-		libPath = StringTools.replace(libPath, '\\', '/');
-		while (StringTools.endsWith(libPath, '/')) libPath = libPath.substr(0, libPath.length - 1);
-
-		var files:Array<Array<String>> = [
-			['FlxElement.hx', 'flxanimate/animate/FlxElement.hx'],
-			['MacroAnimationData.hx', 'flxanimate/data/MacroAnimationData.hx'],
-			['FlxAnimateFrames.hx', 'flxanimate/frames/FlxAnimateFrames.hx'],
-			['FlxLayer.hx', 'flxanimate/animate/FlxLayer.hx'],
-			['SymbolParameters.hx', 'flxanimate/animate/SymbolParameters.hx']
-		];
-		for (pair in files)
-		{
-			var src:String = '$patchDir/${pair[0]}';
-			var dst:String = '$libPath/${pair[1]}';
-			if (FileSystem.exists(src))
-			{
-				File.saveContent(dst, File.getContent(src));
-				Sys.println('[SEIUN ENGINE SETUP]: Patched $dst');
-			}
-		}
 	}
 
 	/**
